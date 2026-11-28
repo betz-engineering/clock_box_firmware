@@ -18,6 +18,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define N_DIGITS 10
 #define CURSOR_TIMEOUT_VAL 5000  // [ms]
@@ -29,6 +31,7 @@ static int g_digit_select = 0;
 static int64_t digit_multiplier = 1;
 static bool f_set_changed = true;
 static bool update_screen = true;
+static int g_sync_div = 1;  // R: f_B = f_A / R. 1 = sync mode off
 
 static t_nvm_state loaded_state = {0};
 static t_f_plan g_plan = {0};
@@ -50,6 +53,15 @@ void f_set_to_buf(char *char_buf) {
     }
 }
 
+// Set the output power of both outputs
+static void set_outputs_pwr(int val) {
+    lmx_set_outa_pwr(val);
+    lmx_set_outb_pwr(HAS_SYNC_OUT ? val : 0);
+}
+
+// RF On / Off switches both outputs
+static void set_outputs_enable(bool on) { lmx_set_output_enable(on, HAS_SYNC_OUT && on); }
+
 bool set_f_set(int64_t f_set) {
     if (f_set < F_MIN || f_set > F_MAX)
         return false;
@@ -63,12 +75,28 @@ bool set_p_set(int val) {
     if (val < 0 || val > 0x3f)
         return false;
     g_pwr_a_set = val;
-    lmx_set_outa_pwr(val);
+    set_outputs_pwr(val);
     update_screen = true;
     return true;
 }
 
 int get_p_set(void) { return g_pwr_a_set; }
+
+#if HAS_SYNC_OUT
+bool set_sync_div(int val) {
+    // 1 = sync mode off, always valid
+    if (val != 1 && !lmx_sync_div_valid(g_f_set, val))
+        return false;
+    if (val != g_sync_div) {
+        g_sync_div = val;
+        f_set_changed = true;  // re-tune, sync mode changes the reference path and dividers
+        update_screen = true;
+    }
+    return true;
+}
+
+int get_sync_div(void) { return g_sync_div; }
+#endif
 
 static void store_flash() {
     t_nvm_state current_state = {
@@ -76,6 +104,7 @@ static void store_flash() {
         .digit_select = g_digit_select,
         .pwr_a_set = g_pwr_a_set,
         .pwr_on_flags = g_pwr_a_on,
+        .sync_div = g_sync_div,
     };
 
     // Only store if something changed
@@ -110,6 +139,46 @@ static void display_f_set(bool is_cursor) {
         draw_line(x_start, 0, x_end, 0);
         draw_line(x_start, 17, x_end, 17);
     }
+}
+
+// Bottom line of the display: power, RF on / off and the sync state
+static void draw_status_line(bool is_cursor, bool is_pwr_sel, bool is_sync_sel) {
+    static char buf[16];
+
+    memcpy(buf, "PWR [00]", 9);
+    buf[5] = g_pwr_a_set / 10 + '0';
+    buf[6] = g_pwr_a_set % 10 + '0';
+    if (is_cursor && is_pwr_sel) {
+        buf[4] = '[';
+        buf[7] = ']';
+    } else {
+        buf[4] = ' ';
+        buf[7] = ' ';
+    }
+    fnt_draw_text(0, FB_HEIGHT, buf, 8, H_LEFT);
+
+#if HAS_SYNC_OUT
+    bool is_sync_on = g_sync_div > 1;
+    is_sync_sel = is_cursor && is_sync_sel;
+    if (is_sync_on || is_sync_sel) {
+        // Compact layout to make room for the sync divider: PWR 40 On [/R]
+        fnt_draw_text(52, FB_HEIGHT, g_pwr_a_on ? "On" : "Off", 4, H_LEFT);
+
+        // Sync divider, f_B = f_A / R. Brackets when selected.
+        char *p = buf;
+        if (is_sync_sel)
+            *p++ = '[';
+        *p++ = '/';
+        itoa(g_sync_div, p, 10);
+        p += strlen(p);
+        if (is_sync_sel)
+            *p++ = ']';
+        *p = '\0';
+        fnt_draw_text(74, FB_HEIGHT, buf, sizeof(buf), H_LEFT);
+        return;
+    }
+#endif
+    fnt_draw_text(60, FB_HEIGHT, g_pwr_a_on ? "RF On" : "RF Off", 6, H_LEFT);
 }
 
 int main() {
@@ -147,15 +216,29 @@ int main() {
         g_digit_select = loaded_state.digit_select;
         g_pwr_a_on = loaded_state.pwr_on_flags & 1;
         g_pwr_a_set = loaded_state.pwr_a_set;
+#if HAS_SYNC_OUT
+        g_sync_div = loaded_state.sync_div;
+#endif
     }
+    // Sanitize, the flash slot might be from an older firmware
+    if (g_f_set < F_MIN || g_f_set > F_MAX)
+        g_f_set = 25000000;
+    if (g_digit_select < 0 || g_digit_select >= N_DIGITS)
+        g_digit_select = 0;
+    if (g_pwr_a_set < 0 || g_pwr_a_set > 0x3f)
+        g_pwr_a_set = 0x1f;
+    if (g_sync_div < 1 || g_sync_div > SYNC_DIV_MAX)
+        g_sync_div = 1;
     D("g_digit_select: %d\n", g_digit_select);
     D("g_pwr_a_on: %d\n", g_pwr_a_on);
     D("g_pwr_a_set: %d\n", g_pwr_a_set);
+    D("g_sync_div: %d\n", g_sync_div);
 
     int cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
+    unsigned store_timeout = 0;  // when to store settings to flash. 0 = nothing to do
     bool is_cursor_on = DEBUG;
     unsigned frame = 0;
-    enum { M_ADJ_DIGITS, M_ADJ_POWER } mode_select = M_ADJ_DIGITS;
+    enum { M_ADJ_DIGITS, M_ADJ_POWER, M_ADJ_SYNC } mode_select = M_ADJ_DIGITS;
 
     while (1) {
         tud_task();
@@ -163,6 +246,13 @@ int main() {
 
         poll_inputs();
         unsigned event_flags = get_event_flags();
+
+        // Store settings to flash some time after the last change.
+        // This also covers changes made over USB while the cursor is off.
+        if (store_timeout && millis() > store_timeout) {
+            store_flash();
+            store_timeout = 0;
+        }
 
         if (!is_cursor_on) {
             // We are in IDLE mode, if there was an event, enable the cursor and swallow it
@@ -180,24 +270,43 @@ int main() {
 
         if (event_flags & EV_ENC_SW_S) {
             g_pwr_a_on = !g_pwr_a_on;
+            set_outputs_enable(g_pwr_a_on);
             update_screen = true;
             cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
-            lmx_set_output_enable(g_pwr_a_on, false);
+        }
+
+        // Rocker left / right moves the cursor through all editable values.
+        // Positions from left to right: frequency digits (MSB first), power, sync
+        if (event_flags & (EV_ROCK_A_P | EV_ROCK_B_P)) {
+            const int n_pos = N_DIGITS + 1 + HAS_SYNC_OUT;
+            int pos = N_DIGITS + 1;
+            if (mode_select == M_ADJ_DIGITS)
+                pos = N_DIGITS - 1 - g_digit_select;
+            else if (mode_select == M_ADJ_POWER)
+                pos = N_DIGITS;
+
+            if (event_flags & EV_ROCK_B_P)
+                pos--;
+            if (event_flags & EV_ROCK_A_P)
+                pos++;
+            if (pos < 0)
+                pos = n_pos - 1;
+            if (pos >= n_pos)
+                pos = 0;
+
+            if (pos < N_DIGITS) {
+                mode_select = M_ADJ_DIGITS;
+                g_digit_select = N_DIGITS - 1 - pos;
+            } else if (pos == N_DIGITS) {
+                mode_select = M_ADJ_POWER;
+            } else {
+                mode_select = M_ADJ_SYNC;
+            }
+            cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
+            update_screen = true;
         }
 
         if (mode_select == M_ADJ_DIGITS) {
-            if (event_flags & EV_ROCK_B_P) {
-                g_digit_select++;
-                if (g_digit_select >= N_DIGITS)
-                    g_digit_select = 0;
-            }
-
-            if (event_flags & EV_ROCK_A_P) {
-                g_digit_select--;
-                if (g_digit_select < 0)
-                    g_digit_select = N_DIGITS - 1;
-            }
-
             if (event_flags & (EV_ROCK_A_P | EV_ROCK_B_P) || frame == 0) {
                 digit_multiplier = 1;
                 for (int i = 0; i < g_digit_select; i++)
@@ -222,31 +331,10 @@ int main() {
                 update_screen = true;
             }
 
-            if (f_set_changed) {
-                // Enforce absolute frequency limits
-                if (g_f_set < F_MIN)
-                    g_f_set = F_MIN;
-                if (g_f_set > F_MAX)
-                    g_f_set = F_MAX;
-
-                get_f_plan(g_f_set, &g_plan);
-                print_f_plan(&g_plan);
-                lmx_write_f_plan(&g_plan);
-
-                if (frame == 0) {
-                    lmx_set_output_enable(g_pwr_a_on, false);
-                    lmx_set_outb_pwr(0);
-                    lmx_set_outa_pwr(g_pwr_a_set);
-                }
-
-                f_set_changed = false;
-                cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
-                update_screen = true;
-            }
 
         } else if (mode_select == M_ADJ_POWER) {
             if (event_flags & EV_ROCK_SW_S) {
-                mode_select = M_ADJ_DIGITS;
+                mode_select = HAS_SYNC_OUT ? M_ADJ_SYNC : M_ADJ_DIGITS;
                 update_screen = true;
                 cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             }
@@ -257,21 +345,80 @@ int main() {
                     g_pwr_a_set = 0x3f;
                 if (g_pwr_a_set < 0)
                     g_pwr_a_set = 0;
-                lmx_set_outa_pwr(g_pwr_a_set);
+                set_outputs_pwr(g_pwr_a_set);
                 update_screen = true;
                 cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             }
         }
+#if HAS_SYNC_OUT
+        else if (mode_select == M_ADJ_SYNC) {
+            if (event_flags & EV_ROCK_SW_S) {
+                mode_select = M_ADJ_DIGITS;
+                update_screen = true;
+                cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
+            }
+            // Long push: reset the divider to 1 (sync off)
+            if (event_flags & EV_ROCK_SW_L) {
+                set_sync_div(1);
+                update_screen = true;
+                cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
+            }
+
+            // Step through the valid sync dividers only. 1 = sync off
+            int enc = get_encoder_ticks(true);
+            while (enc != 0) {
+                int dir = (enc > 0) ? 1 : -1;
+                int r = g_sync_div + dir;
+                while (r > 1 && r <= SYNC_DIV_MAX && !lmx_sync_div_valid(g_f_set, r))
+                    r += dir;
+                if (r >= 1 && r <= SYNC_DIV_MAX)
+                    set_sync_div(r);
+                enc -= dir;
+                update_screen = true;
+                cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
+            }
+        }
+#endif
+
+        if (f_set_changed) {
+            // Enforce absolute frequency limits
+            if (g_f_set < F_MIN)
+                g_f_set = F_MIN;
+            if (g_f_set > F_MAX)
+                g_f_set = F_MAX;
+
+            // Snap the sync divider to the next valid value for this frequency
+            if (g_sync_div > 1 && !lmx_sync_div_valid(g_f_set, g_sync_div)) {
+                g_sync_div = lmx_next_sync_div(g_f_set, g_sync_div, 1);
+                if (g_sync_div < 1)
+                    g_sync_div = 1;
+            }
+
+            bool sync = HAS_SYNC_OUT && g_sync_div > 1;
+            if (!get_f_plan(g_f_set, sync ? g_sync_div : 0, &g_plan))
+                get_f_plan(g_f_set, 0, &g_plan);
+            print_f_plan(&g_plan);
+            lmx_write_f_plan(&g_plan);
+
+            if (frame == 0) {
+                set_outputs_enable(g_pwr_a_on);
+                set_outputs_pwr(g_pwr_a_set);
+            }
+
+            f_set_changed = false;
+            cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
+            update_screen = true;
+        }
 
         // Timeout for disabling the cursor
         if (millis() > cursor_timeout) {
-            // When the cursor times out, store parameters to flash
-            store_flash();
             is_cursor_on = false;
             update_screen = true;
         }
 
         if (update_screen) {
+            // Something changed, schedule storing the settings
+            store_timeout = millis() + CURSOR_TIMEOUT_VAL;
             fill(0);
             display_f_set(is_cursor_on && (mode_select == M_ADJ_DIGITS));
             fnt_init_from_header(&f_missingplanet);
@@ -286,18 +433,8 @@ int main() {
                 else if (g_digit_select <= 11)
                     fnt_draw_text(FB_WIDTH, FB_HEIGHT, "GHz", 4, H_RIGHT);
 
-                static char buf[] = "PWR [00]";
-                buf[5] = g_pwr_a_set / 10 + '0';
-                buf[6] = g_pwr_a_set % 10 + '0';
-                if (is_cursor_on && (mode_select == M_ADJ_POWER)) {
-                    buf[4] = '[';
-                    buf[7] = ']';
-                } else {
-                    buf[4] = ' ';
-                    buf[7] = ' ';
-                }
-                fnt_draw_text(0, FB_HEIGHT, buf, 8, H_LEFT);
-                fnt_draw_text(60, FB_HEIGHT, g_pwr_a_on ? "RF On" : "RF Off", 6, H_LEFT);
+                draw_status_line(is_cursor_on, mode_select == M_ADJ_POWER,
+                                 mode_select == M_ADJ_SYNC);
                 update_screen = false;
             } else {
                 int x = 200 - frame * 2;

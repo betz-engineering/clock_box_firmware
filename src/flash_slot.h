@@ -12,6 +12,8 @@ typedef struct {
     uint8_t pwr_b_set;
     uint8_t pwr_on_flags;
     uint8_t digit_select;
+    uint16_t sync_div;  // R of the sync output (f_B = f_A / R)
+    uint16_t pad;
 } t_nvm_state;
 
 // #define FLASH_SAVE_ADDR 0x08007C00  // last page in fast 32 kB program memory

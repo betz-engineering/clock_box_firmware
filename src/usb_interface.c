@@ -69,11 +69,27 @@ static void process_command() {
             tud_cdc_n_write(0, "OK\n", 3);
         else
             tud_cdc_n_write(0, "ERROR\n", 6);
+#if HAS_SYNC_OUT
+    } else if (memcmp(line_buf, "r?", 2) == 0) {
+        itoa(get_sync_div(), line_buf, 10);
+        tud_cdc_n_write(0, line_buf, strlen(line_buf));
+        tud_cdc_n_write(0, "\n", 1);
+    } else if (memcmp(line_buf, "r ", 2) == 0) {
+        int tmp = strtol(&line_buf[1], NULL, 0);
+        if (set_sync_div(tmp))
+            tud_cdc_n_write(0, "OK\n", 3);
+        else
+            tud_cdc_n_write(0, "ERROR\n", 6);
+#endif
     } else if (line_buf[0] == '?') {
         tud_cdc_n_write(0, "*IDN? = identify\n", 17);
         tud_cdc_n_write(0, "f / f? = set / get frequency [Hz]\n", 34);
         tud_cdc_n_write_flush(0);
         tud_cdc_n_write(0, "p / p? = set / get power [0 - 63]\n", 34);
+#if HAS_SYNC_OUT
+        tud_cdc_n_write_flush(0);
+        tud_cdc_n_write(0, "r / r? = set / get sync divider, 1 = off\n", 41);
+#endif
     } else {
         tud_cdc_n_write(0, "Unknown command. ? for help\n", 28);
     }

@@ -15,6 +15,13 @@
 #define D(X...)
 #endif
 
+// Assembly variant of the PCB (selected by populating resistors)
+// 0: the 2 SMAs output RFoutA_P and RFoutA_N
+// 1: the 2 SMAs output RFoutA_P and RFoutB_P. RFoutB can be used as sync output.
+#ifndef HAS_SYNC_OUT
+#define HAS_SYNC_OUT 0
+#endif
+
 #define F_MIN 12500000
 #define F_MAX 6400000000
 
@@ -47,3 +54,10 @@ int get_p_set(void);
 
 void f_set_to_buf(char *char_buf);
 bool set_f_set(int64_t f_set);
+
+#if HAS_SYNC_OUT
+// Set the sync output divider R (f_B = f_A / R). Returns false if invalid.
+// R = 1 disables sync mode, then RFoutB is a copy of RFoutA.
+bool set_sync_div(int val);
+int get_sync_div(void);
+#endif
