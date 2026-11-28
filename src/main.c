@@ -5,6 +5,7 @@
 #include "graphics.h"
 #include "lmx2572.h"
 #include "missingplanet.h"
+#include "power_cal.h"
 #include "profont.h"
 #include "ssd1306_i2c.h"
 #include "ssd1306_j.h"
@@ -144,28 +145,37 @@ static void display_f_set(bool is_cursor) {
 // Bottom line of the display: power, RF on / off and the sync state
 static void draw_status_line(bool is_cursor, bool is_pwr_sel, bool is_sync_sel) {
     static char buf[16];
+    char *p = buf;
 
-    memcpy(buf, "PWR [00]", 9);
-    buf[5] = g_pwr_a_set / 10 + '0';
-    buf[6] = g_pwr_a_set % 10 + '0';
-    if (is_cursor && is_pwr_sel) {
-        buf[4] = '[';
-        buf[7] = ']';
-    } else {
-        buf[4] = ' ';
-        buf[7] = ' ';
+    // Output power: [-10dBm] or [Off]. Without calibration: PWR [40] or PWR [Off]
+    if (!power_cal_valid()) {
+        memcpy(p, "PWR ", 4);
+        p += 4;
     }
-    fnt_draw_text(0, FB_HEIGHT, buf, 8, H_LEFT);
+    if (is_cursor && is_pwr_sel)
+        *p++ = '[';
+    if (!g_pwr_a_on) {
+        memcpy(p, "Off", 3);
+        p += 3;
+    } else if (power_cal_valid()) {
+        itoa(power_cal_dbm(g_f_set, g_pwr_a_set), p, 10);
+        p += strlen(p);
+        memcpy(p, "dBm", 3);
+        p += 3;
+    } else {
+        itoa(g_pwr_a_set, p, 10);
+        p += strlen(p);
+    }
+    if (is_cursor && is_pwr_sel)
+        *p++ = ']';
+    *p = '\0';
+    fnt_draw_text(0, FB_HEIGHT, buf, sizeof(buf), H_LEFT);
 
 #if HAS_SYNC_OUT
-    bool is_sync_on = g_sync_div > 1;
+    // Sync divider, f_B = f_A / R. Only shown when sync is on or selected.
     is_sync_sel = is_cursor && is_sync_sel;
-    if (is_sync_on || is_sync_sel) {
-        // Compact layout to make room for the sync divider: PWR 40 On [/R]
-        fnt_draw_text(52, FB_HEIGHT, g_pwr_a_on ? "On" : "Off", 4, H_LEFT);
-
-        // Sync divider, f_B = f_A / R. Brackets when selected.
-        char *p = buf;
+    if (g_sync_div > 1 || is_sync_sel) {
+        p = buf;
         if (is_sync_sel)
             *p++ = '[';
         *p++ = '/';
@@ -174,11 +184,9 @@ static void draw_status_line(bool is_cursor, bool is_pwr_sel, bool is_sync_sel) 
         if (is_sync_sel)
             *p++ = ']';
         *p = '\0';
-        fnt_draw_text(74, FB_HEIGHT, buf, sizeof(buf), H_LEFT);
-        return;
+        fnt_draw_text(60, FB_HEIGHT, buf, sizeof(buf), H_LEFT);
     }
 #endif
-    fnt_draw_text(60, FB_HEIGHT, g_pwr_a_on ? "RF On" : "RF Off", 6, H_LEFT);
 }
 
 int main() {
@@ -340,7 +348,21 @@ int main() {
             }
             int enc = get_encoder_ticks(true);
             if (enc != 0) {
-                g_pwr_a_set += enc;
+                if (power_cal_valid()) {
+                    // Each tick steps to the next code which changes the displayed dBm
+                    while (enc != 0) {
+                        int dir = (enc > 0) ? 1 : -1;
+                        int dbm = power_cal_dbm(g_f_set, g_pwr_a_set);
+                        int c = g_pwr_a_set + dir;
+                        while (c >= 0 && c <= 0x3f && power_cal_dbm(g_f_set, c) == dbm)
+                            c += dir;
+                        if (c >= 0 && c <= 0x3f)
+                            g_pwr_a_set = c;
+                        enc -= dir;
+                    }
+                } else {
+                    g_pwr_a_set += enc;
+                }
                 if (g_pwr_a_set > 0x3f)
                     g_pwr_a_set = 0x3f;
                 if (g_pwr_a_set < 0)
