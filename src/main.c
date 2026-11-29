@@ -147,7 +147,9 @@ typedef enum {
     M_ADJ_SYNC_1,    // sync divider R, steps of 1
 } t_mode;
 
-// Bottom line of the display (chicarego2 font). Hand-tuned on the OLED.
+// Bottom line of the display. Hand-tuned on the OLED.
+// #define FONT_STATUS f_chikarego2
+#define FONT_STATUS f_missingplanet
 #define Y_STATUS (FB_HEIGHT - 2)   // text baseline
 #define Y_CUR_TOP (Y_STATUS - 11)  // cursor line above the text
 #define Y_CUR_BOT (FB_HEIGHT - 1)  // cursor line below the text
@@ -158,7 +160,7 @@ typedef enum {
 
 // Width in pixels of the first n characters of s, including the spacing after them
 static int text_adv(const char *s, int n) {
-    const font_header_t *f = &f_chikarego2;
+    const font_header_t *f = &FONT_STATUS;
     int w = 0;
     for (int i = 0; i < n && s[i]; i++)
         w += f->glyph_description_table[s[i] - f->map_start].advance;
@@ -484,7 +486,7 @@ int main() {
             store_timeout = millis() + CURSOR_TIMEOUT_VAL;
             fill(0);
             display_f_set(is_cursor_on && (mode_select == M_ADJ_DIGITS));
-            fnt_init_from_header(&f_chikarego2);
+            fnt_init_from_header(&FONT_STATUS);
 
             if (millis() > 2500 || is_cursor_on) {
                 if (g_digit_select <= 2 || !is_cursor_on || mode_select != M_ADJ_DIGITS)
