@@ -1,6 +1,10 @@
 #pragma once
+#include "font.h"
 #include <stdbool.h>
 #include <stdint.h>
+
+extern const font_header_t f_chikarego2;
+extern const font_header_t f_profont;
 
 #ifndef GIT_REV
 #define GIT_REV "?"

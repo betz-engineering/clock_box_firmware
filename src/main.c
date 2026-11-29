@@ -1,12 +1,9 @@
 #include "main.h"
 #include "flash_slot.h"
-#include "font.h"
 #include "frame_buffer.h"
 #include "graphics.h"
 #include "lmx2572.h"
-#include "missingplanet.h"
 #include "power_cal.h"
-#include "profont.h"
 #include "ssd1306_i2c.h"
 #include "ssd1306_j.h"
 #include "tusb.h"
@@ -142,50 +139,82 @@ static void display_f_set(bool is_cursor) {
     }
 }
 
-// Bottom line of the display: power, RF on / off and the sync state
-static void draw_status_line(bool is_cursor, bool is_pwr_sel, bool is_sync_sel) {
-    static char buf[16];
-    char *p = buf;
+// Which value the cursor is on
+typedef enum {
+    M_ADJ_DIGITS,    // a digit of the frequency (top line)
+    M_ADJ_POWER,     // output power (bottom line)
+    M_ADJ_SYNC_100,  // sync divider R, steps of 100
+    M_ADJ_SYNC_1,    // sync divider R, steps of 1
+} t_mode;
 
-    // Output power: [-10dBm] or [Off]. Without calibration: PWR [40] or PWR [Off]
+// Bottom line of the display (chicarego2 font). Hand-tuned on the OLED.
+#define Y_STATUS (FB_HEIGHT - 2)   // text baseline
+#define Y_CUR_TOP (Y_STATUS - 11)  // cursor line above the text
+#define Y_CUR_BOT (FB_HEIGHT - 1)  // cursor line below the text
+#define CUR_X0 0                   // cursor line: offset of the left end
+#define CUR_X1 (-2)                // cursor line: offset of the right end
+#define Y_OVERLINE Y_CUR_TOP       // line over the A on variant A
+#define X_SYNC 61                  // x position of the B=A/R field
+
+// Width in pixels of the first n characters of s, including the spacing after them
+static int text_adv(const char *s, int n) {
+    const font_header_t *f = &f_chikarego2;
+    int w = 0;
+    for (int i = 0; i < n && s[i]; i++)
+        w += f->glyph_description_table[s[i] - f->map_start].advance;
+    return w;
+}
+
+// Draw the cursor (a line above and below) over characters [i0, i1) of string s drawn at x
+static void draw_cursor(int x, const char *s, int i0, int i1) {
+    int x0 = x + text_adv(s, i0) + CUR_X0;
+    int x1 = x + text_adv(s, i1) + CUR_X1;
+    draw_line(x0, Y_CUR_TOP, x1, Y_CUR_TOP);
+    draw_line(x0, Y_CUR_BOT, x1, Y_CUR_BOT);
+}
+
+// Bottom line of the display: output power and what output B does
+static void draw_status_line(bool is_cursor, t_mode mode) {
+    static char buf[16];
+
+    // Output power: -10dBm or Off. Without calibration: PWR 40 or PWR Off
+    int x = 0;
     if (!power_cal_valid()) {
-        memcpy(p, "PWR ", 4);
-        p += 4;
+        fnt_draw_text(x, Y_STATUS, "PWR", 3, H_LEFT);
+        x += text_adv("PWR ", 4);
     }
-    if (is_cursor && is_pwr_sel)
-        *p++ = '[';
     if (!g_pwr_a_on) {
-        memcpy(p, "Off", 3);
-        p += 3;
+        strcpy(buf, "Off");
     } else if (power_cal_valid()) {
-        itoa(power_cal_dbm(g_f_set, g_pwr_a_set), p, 10);
-        p += strlen(p);
-        memcpy(p, "dBm", 3);
-        p += 3;
+        itoa(power_cal_dbm(g_f_set, g_pwr_a_set), buf, 10);
+        strcat(buf, "dBm");
     } else {
-        itoa(g_pwr_a_set, p, 10);
-        p += strlen(p);
+        itoa(g_pwr_a_set, buf, 10);
     }
-    if (is_cursor && is_pwr_sel)
-        *p++ = ']';
-    *p = '\0';
-    fnt_draw_text(0, FB_HEIGHT, buf, sizeof(buf), H_LEFT);
+    fnt_draw_text(x, Y_STATUS, buf, sizeof(buf), H_LEFT);
+    if (is_cursor && mode == M_ADJ_POWER)
+        draw_cursor(x, buf, 0, strlen(buf));
 
 #if HAS_SYNC_OUT
-    // Sync divider, f_B = f_A / R. Only shown when sync is on or selected.
-    is_sync_sel = is_cursor && is_sync_sel;
-    if (g_sync_div > 1 || is_sync_sel) {
-        p = buf;
-        if (is_sync_sel)
-            *p++ = '[';
-        *p++ = '/';
-        itoa(g_sync_div, p, 10);
-        p += strlen(p);
-        if (is_sync_sel)
-            *p++ = ']';
-        *p = '\0';
-        fnt_draw_text(60, FB_HEIGHT, buf, sizeof(buf), H_LEFT);
+    // Draw the /<R>
+    bool is_sync_sel = is_cursor && (mode == M_ADJ_SYNC_100 || mode == M_ADJ_SYNC_1);
+    const char *prefix = "/";
+    fnt_draw_text(X_SYNC, Y_STATUS, prefix, 4, H_LEFT);
+    x = X_SYNC + text_adv(prefix, 4);
+
+    // R. The 100s cursor sits over the digits left of the last two.
+    // For R < 100 there are none, so it marks an empty digit position instead.
+    itoa(g_sync_div, buf, 10);
+    int n = strlen(buf);
+    if (is_cursor && mode == M_ADJ_SYNC_100 && n <= 2) {
+        draw_cursor(x, "0", 0, 1);
+        x += text_adv("0", 1);
     }
+    fnt_draw_text(x, Y_STATUS, buf, sizeof(buf), H_LEFT);
+    if (is_cursor && mode == M_ADJ_SYNC_100 && n > 2)
+        draw_cursor(x, buf, 0, n - 2);
+    if (is_cursor && mode == M_ADJ_SYNC_1)
+        draw_cursor(x, buf, n > 2 ? n - 2 : 0, n);
 #endif
 }
 
@@ -246,7 +275,7 @@ int main() {
     unsigned store_timeout = 0;  // when to store settings to flash. 0 = nothing to do
     bool is_cursor_on = DEBUG;
     unsigned frame = 0;
-    enum { M_ADJ_DIGITS, M_ADJ_POWER, M_ADJ_SYNC } mode_select = M_ADJ_DIGITS;
+    t_mode mode_select = M_ADJ_DIGITS;
 
     while (1) {
         tud_task();
@@ -284,14 +313,16 @@ int main() {
         }
 
         // Rocker left / right moves the cursor through all editable values.
-        // Positions from left to right: frequency digits (MSB first), power, sync
+        // Positions from left to right: frequency digits (MSB first), power, R x100, R x1
         if (event_flags & (EV_ROCK_A_P | EV_ROCK_B_P)) {
-            const int n_pos = N_DIGITS + 1 + HAS_SYNC_OUT;
-            int pos = N_DIGITS + 1;
+            const int n_pos = N_DIGITS + 1 + 2 * HAS_SYNC_OUT;
+            int pos = N_DIGITS;  // M_ADJ_POWER
             if (mode_select == M_ADJ_DIGITS)
                 pos = N_DIGITS - 1 - g_digit_select;
-            else if (mode_select == M_ADJ_POWER)
-                pos = N_DIGITS;
+            else if (mode_select == M_ADJ_SYNC_100)
+                pos = N_DIGITS + 1;
+            else if (mode_select == M_ADJ_SYNC_1)
+                pos = N_DIGITS + 2;
 
             if (event_flags & EV_ROCK_B_P)
                 pos--;
@@ -307,8 +338,10 @@ int main() {
                 g_digit_select = N_DIGITS - 1 - pos;
             } else if (pos == N_DIGITS) {
                 mode_select = M_ADJ_POWER;
+            } else if (pos == N_DIGITS + 1) {
+                mode_select = M_ADJ_SYNC_100;
             } else {
-                mode_select = M_ADJ_SYNC;
+                mode_select = M_ADJ_SYNC_1;
             }
             cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             update_screen = true;
@@ -339,10 +372,9 @@ int main() {
                 update_screen = true;
             }
 
-
         } else if (mode_select == M_ADJ_POWER) {
             if (event_flags & EV_ROCK_SW_S) {
-                mode_select = HAS_SYNC_OUT ? M_ADJ_SYNC : M_ADJ_DIGITS;
+                mode_select = HAS_SYNC_OUT ? M_ADJ_SYNC_100 : M_ADJ_DIGITS;
                 update_screen = true;
                 cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             }
@@ -373,9 +405,9 @@ int main() {
             }
         }
 #if HAS_SYNC_OUT
-        else if (mode_select == M_ADJ_SYNC) {
+        else if (mode_select == M_ADJ_SYNC_100 || mode_select == M_ADJ_SYNC_1) {
             if (event_flags & EV_ROCK_SW_S) {
-                mode_select = M_ADJ_DIGITS;
+                mode_select = (mode_select == M_ADJ_SYNC_100) ? M_ADJ_SYNC_1 : M_ADJ_DIGITS;
                 update_screen = true;
                 cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             }
@@ -386,11 +418,18 @@ int main() {
                 cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             }
 
-            // Step through the valid sync dividers only. 1 = sync off, always reachable
+            // Step R by 100 or 1, then on to the next valid divider in that direction.
+            // 1 = sync off, always reachable
+            int step = (mode_select == M_ADJ_SYNC_100) ? 100 : 1;
             int enc = get_encoder_ticks(true);
             while (enc != 0) {
                 int dir = (enc > 0) ? 1 : -1;
-                int r = lmx_next_sync_div(g_f_set, g_sync_div + dir, dir);
+                int target = g_sync_div + dir * step;
+                int r = 0;
+                if (target < 1)
+                    r = 1;
+                else if (target <= SYNC_DIV_MAX)
+                    r = lmx_next_sync_div(g_f_set, target, dir);
                 if (r == 0 && dir < 0)
                     r = 1;
                 if (r > 0)
@@ -445,20 +484,19 @@ int main() {
             store_timeout = millis() + CURSOR_TIMEOUT_VAL;
             fill(0);
             display_f_set(is_cursor_on && (mode_select == M_ADJ_DIGITS));
-            fnt_init_from_header(&f_missingplanet);
+            fnt_init_from_header(&f_chikarego2);
 
             if (millis() > 2500 || is_cursor_on) {
                 if (g_digit_select <= 2 || !is_cursor_on || mode_select != M_ADJ_DIGITS)
-                    fnt_draw_text(FB_WIDTH, FB_HEIGHT, "Hz", 4, H_RIGHT);
+                    fnt_draw_text(FB_WIDTH, Y_STATUS, "Hz", 4, H_RIGHT);
                 else if (g_digit_select <= 5)
-                    fnt_draw_text(FB_WIDTH, FB_HEIGHT, "kHz", 4, H_RIGHT);
+                    fnt_draw_text(FB_WIDTH, Y_STATUS, "kHz", 4, H_RIGHT);
                 else if (g_digit_select <= 8)
-                    fnt_draw_text(FB_WIDTH, FB_HEIGHT, "MHz", 4, H_RIGHT);
+                    fnt_draw_text(FB_WIDTH, Y_STATUS, "MHz", 4, H_RIGHT);
                 else if (g_digit_select <= 11)
-                    fnt_draw_text(FB_WIDTH, FB_HEIGHT, "GHz", 4, H_RIGHT);
+                    fnt_draw_text(FB_WIDTH, Y_STATUS, "GHz", 4, H_RIGHT);
 
-                draw_status_line(is_cursor_on, mode_select == M_ADJ_POWER,
-                                 mode_select == M_ADJ_SYNC);
+                draw_status_line(is_cursor_on, mode_select);
                 update_screen = false;
             } else {
                 int x = 200 - frame * 2;
