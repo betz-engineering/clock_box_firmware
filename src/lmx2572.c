@@ -311,11 +311,13 @@ static void lmx_set_sync_mode(t_f_plan *plan) {
     }
 }
 
-// Pulse the SYNC pin. It is re-clocked by OSCin inside the LMX.
+// Pulse the SYNC and SYSREF pin
 static void lmx_sync_pulse(void) {
+    GPIO_WriteBit(GPIOA, PINA_LMX_SREF, 0);
     GPIO_WriteBit(GPIOA, PINA_LMX_SYNC, 1);
     for (volatile int i = 0; i < 100; i++)
         ;
+    GPIO_WriteBit(GPIOA, PINA_LMX_SREF, 1);
     GPIO_WriteBit(GPIOA, PINA_LMX_SYNC, 0);
 }
 
