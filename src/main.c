@@ -386,14 +386,14 @@ int main() {
                 cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             }
 
-            // Step through the valid sync dividers only. 1 = sync off
+            // Step through the valid sync dividers only. 1 = sync off, always reachable
             int enc = get_encoder_ticks(true);
             while (enc != 0) {
                 int dir = (enc > 0) ? 1 : -1;
-                int r = g_sync_div + dir;
-                while (r > 1 && r <= SYNC_DIV_MAX && !lmx_sync_div_valid(g_f_set, r))
-                    r += dir;
-                if (r >= 1 && r <= SYNC_DIV_MAX)
+                int r = lmx_next_sync_div(g_f_set, g_sync_div + dir, dir);
+                if (r == 0 && dir < 0)
+                    r = 1;
+                if (r > 0)
                     set_sync_div(r);
                 enc -= dir;
                 update_screen = true;
@@ -410,10 +410,12 @@ int main() {
                 g_f_set = F_MAX;
 
             // Snap the sync divider to the next valid value for this frequency
+            // (round up, or down if there is none above, or sync off if there is none at all)
             if (g_sync_div > 1 && !lmx_sync_div_valid(g_f_set, g_sync_div)) {
-                g_sync_div = lmx_next_sync_div(g_f_set, g_sync_div, 1);
-                if (g_sync_div < 1)
-                    g_sync_div = 1;
+                int r = lmx_next_sync_div(g_f_set, g_sync_div, 1);
+                if (r == 0)
+                    r = lmx_next_sync_div(g_f_set, g_sync_div, -1);
+                g_sync_div = (r > 1) ? r : 1;
             }
 
             bool sync = HAS_SYNC_OUT && g_sync_div > 1;

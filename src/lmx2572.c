@@ -1,3 +1,12 @@
+// LMX2572 driver
+//
+// Sync output: on PCB variant B (HAS_SYNC_OUT = 1), RFoutB can output a phase
+// synchronous, divided copy of RFoutA: f_B = f_A / R. R is the sync divider
+// (sync_div). R = 1 means sync mode is off and RFoutB is a plain copy of RFoutA.
+// For R > 1 the LMX runs in sync mode and RFoutB comes from the SYSREF divider
+// chain: f_B = f_VCO / (4 * SYSREF_DIV_PRE * SYSREF_DIV) = f_VCO / (R * CHDIV).
+// Only some R are possible for a given f_A (CHDIV), see lmx_sync_div_valid().
+
 #include "lmx2572.h"
 #include "main.h"
 #include "user_input.h"
@@ -20,26 +29,26 @@ const static unsigned config_25MHz[] = {
 
 // Phase detector frequency when locked in [Hz]
 // Normal mode: 32 MHz OSCin with the doubler enabled.
-static const uint64_t F_PD = 64000000;
 // Sync mode: the doubler is disabled. Part of the channel divider (/2) is in the
 // feedback path, so the N / NUM / DEN values end up the same as in normal mode.
+static const uint64_t F_PD = 64000000;
 static const uint64_t F_PD_SYNC = 32000000;
 static const uint64_t F_VCO_MAX = 6400000000;  // Max. frequency limit of the VCO
 static const uint64_t F_VCO_MIN = 3200000000;  // Min. frequency limit of the VCO
 
 // Register values which change between normal and sync mode
-#define R9_NORMAL 0x1004   // OSC_2X = 1
-#define R9_SYNC 0x0004     // OSC_2X = 0
-#define R14_NORMAL 0x1820  // CPG = 4 (2.5 mA)
-#define R14_SYNC 0x1840    // CPG = 8 (5 mA), compensates for the halved f_PD
-#define R58_NORMAL 0x9001  // INPIN_IGNORE = 1
-#define R58_SYNC 0x1001    // INPIN_IGNORE = 0, SYNC = SysRefReq = CMOS
-#define R71_OFF 0x0081     // SYSREF_EN = 0
-#define R46_BASE 0x07F0    // OUTB_MUX in bits [1:0]
+#define R9_NORMAL 0x1004           // OSC_2X = 1
+#define R9_SYNC 0x0004             // OSC_2X = 0
+#define R14_NORMAL 0x1820          // CPG = 4 (2.5 mA)
+#define R14_SYNC 0x1840            // CPG = 8 (5 mA), compensates for the halved f_PD
+#define R58_NORMAL 0x9001          // INPIN_IGNORE = 1
+#define R58_SYNC 0x1001            // INPIN_IGNORE = 0, SYNC = SysRefReq = CMOS
+#define R71_OFF 0x0081             // SYSREF_EN = 0
+#define R46_BASE 0x07F0            // OUTB_MUX in bits [1:0]
 #define R73_DLY0 ((27 << 6) | 36)  // JESD_DAC2_CTRL = 27, JESD_DAC1_CTRL = 36: delay step 0
 #define R74_DLY0 0x0000            // JESD_DAC4_CTRL = 0, JESD_DAC3_CTRL = 0
 
-// Shadow copy of the LMX registers. 0xFFFF = unknown.
+// Shadow copy: Last written values of the LMX registers. 0xFFFF = never written.
 static uint16_t shadow[128];
 
 // These get overwritten with the values from config_25MHz
@@ -74,12 +83,6 @@ void lmx_init() {
         shadow[i] = 0xFFFF;
 
     lmx_write_reg(0, 2);  // Reset all registers to initial values
-
-    // Reset values of registers which are not part of the initial config
-    shadow[46] = R46_BASE;
-    shadow[72] = 0x0001;
-    shadow[73] = 0x003F;
-    shadow[74] = 0x0000;
 
     // write initial config
     for (int i = 0; i < sizeof(config_25MHz) / sizeof(config_25MHz[0]); i++) {
@@ -146,19 +149,13 @@ bool lmx_sync_div_valid(uint64_t f_set, int sync_div) {
     return get_sysref_divs(sync_div * get_ch_div(f_set), &pre, &div);
 }
 
+// Search from sync_div (inclusive) in direction dir (+1 / -1) for the first valid R, 0 if none.
+// Used by main.c to step R with the encoder and to snap R when the frequency changes.
 int lmx_next_sync_div(uint64_t f_set, int sync_div, int dir) {
-    if (sync_div < 1)
-        sync_div = 1;
-    if (sync_div > SYNC_DIV_MAX)
-        sync_div = SYNC_DIV_MAX;
     dir = (dir < 0) ? -1 : 1;
-
-    for (int pass = 0; pass < 2; pass++) {
-        for (int r = sync_div; r >= 1 && r <= SYNC_DIV_MAX; r += dir)
-            if (lmx_sync_div_valid(f_set, r))
-                return r;
-        dir = -dir;
-    }
+    for (int r = sync_div; r >= 1 && r <= SYNC_DIV_MAX; r += dir)
+        if (lmx_sync_div_valid(f_set, r))
+            return r;
     return 0;
 }
 
@@ -220,7 +217,9 @@ void print_f_plan(t_f_plan *plan) {
     D("pll_num: %ld\n", plan->pll_num);
     D("pll_den: %ld\n", plan->pll_den);
     if (plan->sync_div) {
-        D("   sync: /%ld (pre: %ld, div: %ld)\n", plan->sync_div, plan->sysref_pre,
+        D("   sync: /%ld (pre: %ld, div: %ld)\n",
+          plan->sync_div,
+          plan->sysref_pre,
           plan->sysref_div);
         D("    f_b: %u Hz\n", (unsigned)plan->f_b);
     }
@@ -290,20 +289,24 @@ static void lmx_set_ch_div(int divider) {
 static void lmx_set_sync_mode(t_f_plan *plan) {
     bool sync = plan->sync_div > 0;
 
-    lmx_update_reg(9, sync ? R9_SYNC : R9_NORMAL);
-    lmx_update_reg(14, sync ? R14_SYNC : R14_NORMAL);
-    lmx_update_reg(58, sync ? R58_SYNC : R58_NORMAL);
+    // In sync mode, the reference doubler is disabled, the PLL runs at half the phase
+    // detector frequency. To keep the same loop gain, the PFD charge-pump current is doubled.
+    lmx_update_reg(9, sync ? R9_SYNC : R9_NORMAL);     // reference doubler and multiplier
+    lmx_update_reg(14, sync ? R14_SYNC : R14_NORMAL);  // PFD charge pump current
+    lmx_update_reg(58, sync ? R58_SYNC : R58_NORMAL);  // SYNC input pin function
 
     if (sync) {
-        // SYSREF continuous master mode on RFoutB
+        // Setup the SYSREF block for continuous master mode on RFoutB
         lmx_update_reg(71, (plan->sysref_pre << 5) | (1 << 3) | 1);  // SYSREF_EN = 1
         lmx_update_reg(72, (plan->sysref_div - 4) / 2);
         lmx_update_reg(73, R73_DLY0);
         lmx_update_reg(74, R74_DLY0);
         lmx_update_reg(46, R46_BASE | 2);  // OUTB_MUX = SYSREF
     } else {
+        // Disable the SYSREF block
         lmx_update_reg(71, R71_OFF);
-        // OUTB_MUX = OUTA_MUX: RFoutB is a copy of RFoutA
+        // Set OUTB_MUX to output the channel divider, or the VCO directly when ch_div == 1
+        // that means RFoutB = RFoutA (in phase!)
         lmx_update_reg(46, R46_BASE | ((plan->ch_div == 1) ? 1 : 0));
     }
 }

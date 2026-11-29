@@ -38,10 +38,7 @@ bool get_f_plan(uint64_t f_set, uint32_t sync_div, t_f_plan *plan);
 // Returns true if RFoutB can output f_set / sync_div
 bool lmx_sync_div_valid(uint64_t f_set, int sync_div);
 
-// Starting at sync_div, step in direction dir (+1 / -1) until a valid
-// sync divider for f_set is found. sync_div itself is returned if it is valid.
-// If there is none in that direction, search in the other direction.
-// Returns 0 if there is no valid divider at all.
+// Search from sync_div (inclusive) in direction dir (+1 / -1) for the first valid R, 0 if none.
 int lmx_next_sync_div(uint64_t f_set, int sync_div, int dir);
 
 // print all values of a plan to stdout
