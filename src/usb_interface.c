@@ -40,6 +40,60 @@ static int ui_to_usb_get_serial(char *desc_str) {
     return 27;
 }
 
+// Parse 125e6 into an integer, no floating point.
+// Returns false on a syntax error, overflow, or a non-integer result.
+static bool parse_int_exp(const char *s, int64_t *out) {
+    int64_t m = 0;
+    int frac = 0, digits = 0, neg = 0;
+    // Skip leading spaces
+    while (*s == ' ')
+        s++;
+    // Read optional sign
+    if (*s == '-' || *s == '+')
+        neg = (*s++ == '-');
+    // Convert decimal digits to integer
+    for (; *s >= '0' && *s <= '9'; s++, digits++) {
+        if (m > INT64_MAX / 10)
+            return false;
+        m = m * 10 + (*s - '0');
+    }
+    // Keep going after the ., but count how many fractional digits we have
+    if (*s == '.')
+        for (s++; *s >= '0' && *s <= '9'; s++, digits++, frac++) {
+            if (m > INT64_MAX / 10)
+                return false;
+            m = m * 10 + (*s - '0');
+        }
+    if (digits == 0)
+        return false;
+    // Each fractional digit lowers the exponent by 1
+    int x = -frac;
+    // Read the exponent
+    if (*s == 'e' || *s == 'E') {
+        char *end;
+        x += strtol(s + 1, &end, 10);
+        s = end;
+    }
+    // Multiply by 10 for exponent times
+    for (; x > 0; x--) {
+        if (m > INT64_MAX / 10)
+            return false;
+        m *= 10;
+    }
+    for (; x < 0; x++) {
+        if (m % 10)
+            return false;  // fraction left over: not a whole number of Hz
+        m /= 10;
+    }
+    // Strip whitespace from the end
+    while (*s == ' ' || *s == '\r' || *s == '\n')
+        s++;
+    if (*s)
+        return false;  // trailing garbage
+    *out = neg ? -m : m;
+    return true;
+}
+
 static void process_command() {
     long long tmpll = 0;
     long tmpl = 0;
@@ -113,11 +167,9 @@ static void process_command() {
         // We got a single letter _set_ command.
         switch (line_buf[0]) {
         case 'f':
-            // It's nice to support floats here to do `f 1e6\n`
-            // Need to figure out how to use un-cached flash before we can use floats
-            // tmpd = strtod(&line_buf[2], NULL);
-            // tmpll = tmpd;
-            tmpll = strtoll(&line_buf[2], NULL, 0);
+            // We support floats here (to do `f 1e6\n`) without using floats
+            // tmpll = strtoll(&line_buf[2], NULL, 0);
+            parse_int_exp(&line_buf[2], &tmpll);
             if (set_f_set(tmpll))
                 tud_cdc_n_write(0, "OK\n", 3);
             else
@@ -154,7 +206,9 @@ void cdc_task(void) {
             line_buf_n += tud_cdc_n_read(0, &line_buf[line_buf_n], sizeof(line_buf) - line_buf_n);
 
             if (line_buf[line_buf_n - 1] == '\r' || line_buf[line_buf_n - 1] == '\n' ||
-                line_buf_n >= sizeof(line_buf)) {
+                line_buf_n >= (sizeof(line_buf) - 1)) {
+                // Terminate the string
+                line_buf[line_buf_n] = '\0';
                 process_command();
                 tud_cdc_n_write_flush(0);
                 line_buf_n = 0;
