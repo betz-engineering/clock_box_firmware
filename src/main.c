@@ -33,7 +33,7 @@ static int64_t digit_multiplier = 1;
 static __attribute__((noinline)) uint64_t udiv64(uint64_t a, uint64_t b) { return a / b; }
 static bool f_set_changed = true;
 static bool update_screen = true;
-static int g_sync_div = 1;  // R: f_B = f_A / R. 1 = sync mode off
+static int g_sync_div = 1;  // R: f_B = f_A / R. 1 = sync mode off (B = A), 0 = B off
 
 static t_nvm_state loaded_state = {0};
 static t_f_plan g_plan = {0};
@@ -51,7 +51,10 @@ static void set_outputs_pwr(int val) {
 }
 
 // RF On / Off switches both outputs
-static void set_outputs_enable(bool on) { lmx_set_output_enable(on, HAS_SYNC_OUT && on); }
+// RFoutB is also off when the sync divider R is 0
+static void set_outputs_enable(bool on) {
+    lmx_set_output_enable(on, HAS_SYNC_OUT && on && g_sync_div != 0);
+}
 
 bool set_f_set(int64_t f_set) {
     if (f_set < F_MIN || f_set > F_MAX)
@@ -76,7 +79,8 @@ int get_p_set(void) { return g_pwr_a_set; }
 #if HAS_SYNC_OUT
 bool set_sync_div(int val) {
     // 1 = sync mode off, always valid
-    if (val != 1 && !lmx_sync_div_valid(g_f_set, val))
+    // 0 = RFoutB off, 1 = sync mode off: always valid
+    if (val != 0 && val != 1 && !lmx_sync_div_valid(g_f_set, val))
         return false;
     if (val != g_sync_div) {
         g_sync_div = val;
@@ -198,7 +202,10 @@ static void draw_status_line(bool is_cursor, t_mode mode) {
 
     // R. The 100s cursor sits over the digits left of the last two.
     // For R < 100 there are none, so it marks an empty digit position instead.
-    itoa(g_sync_div, buf, 10);
+    if (g_sync_div == 0)
+        strcpy(buf, "Off");
+    else
+        itoa(g_sync_div, buf, 10);
     int n = strlen(buf);
     if (is_cursor && mode == M_ADJ_SYNC_100 && n <= 2) {
         draw_cursor(x, "0", 0, 1);
@@ -256,7 +263,7 @@ int main() {
         g_digit_select = 0;
     if (g_pwr_a_set < 0 || g_pwr_a_set > 0x3f)
         g_pwr_a_set = 0x1f;
-    if (g_sync_div < 1 || g_sync_div > SYNC_DIV_MAX)
+    if (g_sync_div < 0 || g_sync_div > SYNC_DIV_MAX)
         g_sync_div = 1;
     D("g_digit_select: %d\n", g_digit_select);
     D("g_pwr_a_on: %d\n", g_pwr_a_on);
@@ -413,20 +420,23 @@ int main() {
             }
 
             // Step R by 100 or 1, then on to the next valid divider in that direction.
-            // 1 = sync off, always reachable
+            // 0 = RFoutB off and 1 = sync off (B = A) are always reachable.
             int step = (mode_select == M_ADJ_SYNC_100) ? 100 : 1;
             int enc = get_encoder_ticks(true);
             while (enc != 0) {
                 int dir = (enc > 0) ? 1 : -1;
                 int target = g_sync_div + dir * step;
-                int r = 0;
-                if (target < 1)
+                int r = -1;  // -1 = no change
+                if (target <= 0)
+                    r = 0;
+                else if (target == 1)
                     r = 1;
-                else if (target <= SYNC_DIV_MAX)
+                else if (target <= SYNC_DIV_MAX) {
                     r = lmx_next_sync_div(g_f_set, target, dir);
-                if (r == 0 && dir < 0)
-                    r = 1;
-                if (r > 0)
+                    if (r == 0)
+                        r = (dir < 0) ? 1 : -1;  // no valid divider in that direction
+                }
+                if (r >= 0)
                     set_sync_div(r);
                 enc -= dir;
                 update_screen = true;
@@ -454,13 +464,14 @@ int main() {
             bool sync = HAS_SYNC_OUT && g_sync_div > 1;
             if (!get_f_plan(g_f_set, sync ? g_sync_div : 0, &g_plan))
                 get_f_plan(g_f_set, 0, &g_plan);
+            g_plan.outb_off = !HAS_SYNC_OUT || g_sync_div == 0;
             print_f_plan(&g_plan);
             lmx_write_f_plan(&g_plan);
 
-            if (frame == 0) {
-                set_outputs_enable(g_pwr_a_on);
+            // R = 0 powers down RFoutB, so update the output enables on every change
+            set_outputs_enable(g_pwr_a_on);
+            if (frame == 0)
                 set_outputs_pwr(g_pwr_a_set);
-            }
 
             f_set_changed = false;
             cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;

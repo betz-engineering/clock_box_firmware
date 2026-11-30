@@ -204,6 +204,7 @@ bool get_f_plan(uint64_t f_set, uint32_t sync_div, t_f_plan *plan) {
     plan->sysref_pre = sysref_pre;
     plan->sysref_div = sysref_div;
     plan->f_b = sync_div ? f_vco / (4 * sysref_pre * sysref_div) : 0;
+    plan->outb_off = false;
     return true;
 }
 
@@ -304,9 +305,15 @@ static void lmx_set_sync_mode(t_f_plan *plan) {
     } else {
         // Disable the SYSREF block
         lmx_update_reg(71, R71_OFF);
-        // Set OUTB_MUX to output the channel divider, or the VCO directly when ch_div == 1
-        // that means RFoutB = RFoutA (in phase!)
-        lmx_update_reg(46, R46_BASE | ((plan->ch_div == 1) ? 1 : 0));
+        if (plan->outb_off) {
+            // RFoutB unused: OUTB_MUX = VCO, so it doesn't keep the channel divider powered.
+            // The RFoutB buffer itself is powered down with lmx_set_output_enable().
+            lmx_update_reg(46, R46_BASE | 1);
+        } else {
+            // Set OUTB_MUX to output the channel divider, or the VCO directly when ch_div == 1
+            // that means RFoutB = RFoutA (in phase!)
+            lmx_update_reg(46, R46_BASE | ((plan->ch_div == 1) ? 1 : 0));
+        }
     }
 }
 

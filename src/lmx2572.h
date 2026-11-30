@@ -21,6 +21,7 @@ typedef struct {
     uint32_t sysref_pre;  // SYSREF_DIV_PRE: 2 or 4
     uint32_t sysref_div;  // Post-SR divider: 4, 6, 8, ..., 4098
     uint64_t f_b;         // Frequency on RFoutB [Hz] (0 when sync is off)
+    bool outb_off;        // RFoutB not used: don't let it keep the channel divider running
 } t_f_plan;
 
 // Send initial config generated with TI tool for 25 MHz with outputs disabled
@@ -32,6 +33,7 @@ void lmx_dump();
 // Calculate divider values for a given frequency set-point.
 // sync_div = 0: normal mode (RFoutB is a copy of RFoutA)
 // sync_div > 0: sync mode, RFoutB = f_set / sync_div
+// Set plan->outb_off afterwards if RFoutB is not used at all.
 // returns true on success and writes results to plan.
 bool get_f_plan(uint64_t f_set, uint32_t sync_div, t_f_plan *plan);
 
