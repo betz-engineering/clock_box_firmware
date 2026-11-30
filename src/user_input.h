@@ -52,9 +52,7 @@ uint8_t spi_rxtx(uint8_t val);
 // Return a running number of time since boot in [ms]
 unsigned millis(void);
 
-// Blocking wait in [ms]
-// use this instead of Delay_Ms() from debug.h, as the latter will mess with the
-// systick-timer hardware configuration.
+// Blocking wait in [ms], based on the 1 ms SysTick
 void delay_ms(unsigned val);
 
 // Setup the cycles / systick interrupt

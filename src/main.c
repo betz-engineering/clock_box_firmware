@@ -4,6 +4,7 @@
 #include "graphics.h"
 #include "lmx2572.h"
 #include "power_cal.h"
+#include "sdi_print.h"
 #include "ssd1306_i2c.h"
 #include "ssd1306_j.h"
 #include "tusb.h"
@@ -12,7 +13,6 @@
 #include "user_input.h"
 #include <ch32v20x.h>
 #include <ch32v20x_gpio.h>
-#include <debug.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,6 +27,10 @@ static int g_pwr_a_set = 0x1f;
 static bool g_pwr_a_on = true;
 static int g_digit_select = 0;
 static int64_t digit_multiplier = 1;
+
+// Unsigned 64 bit division. Not inlined, so GCC can not turn (a / b) * b back into
+// a - a % b, which would pull in __umoddi3 (~1 kB of flash)
+static __attribute__((noinline)) uint64_t udiv64(uint64_t a, uint64_t b) { return a / b; }
 static bool f_set_changed = true;
 static bool update_screen = true;
 static int g_sync_div = 1;  // R: f_B = f_A / R. 1 = sync mode off
@@ -34,21 +38,10 @@ static int g_sync_div = 1;  // R: f_B = f_A / R. 1 = sync mode off
 static t_nvm_state loaded_state = {0};
 static t_f_plan g_plan = {0};
 
-// Convert the 64 bit integer f_set to 10 characters
-// Can't use snprintf as there is no 64 bit support :(
+// Convert the 64 bit integer f_set to N_DIGITS characters, right-aligned with leading spaces.
+// char_buf must hold at least N_DIGITS + 1 characters.
 void f_set_to_buf(char *char_buf) {
-    int64_t temp = g_f_set;
-    char_buf[N_DIGITS] = '\0';
-
-    // Extract digits into char_buf from right to left
-    for (int i = N_DIGITS - 1; i >= 0; i--) {
-        if (temp <= 0) {
-            char_buf[i] = ' ';
-        } else {
-            char_buf[i] = (char)((temp % 10) + '0');
-            temp /= 10;
-        }
-    }
+    snprintf(char_buf, N_DIGITS + 1, "%*lld", N_DIGITS, (long long)g_f_set);
 }
 
 // Set the output power of both outputs
@@ -199,7 +192,6 @@ static void draw_status_line(bool is_cursor, t_mode mode) {
 
 #if HAS_SYNC_OUT
     // Draw the /<R>
-    bool is_sync_sel = is_cursor && (mode == M_ADJ_SYNC_100 || mode == M_ADJ_SYNC_1);
     const char *prefix = "/";
     fnt_draw_text(X_SYNC, Y_STATUS, prefix, 4, H_LEFT);
     x = X_SYNC + text_adv(prefix, 4);
@@ -226,18 +218,16 @@ int main() {
     encoder_init();
     sys_tick_config(SystemCoreClock / 1000);  // sys tick every 1 ms
 
-#if (SDI_PRINT == 1)
-    SDI_Printf_Enable();
-    // restore SysTick config overwritten by debug.c
-    sys_tick_config(SystemCoreClock / 1000);
-    delay_ms(1000);
+#if (LOG_ENABLE)
+    sdi_print_init();
 #endif
 
     D("Hello World! This is clock_box!!\n");
     D("SystemClk: %ld Hz\n", SystemCoreClock);
 
     // Init tiny-USB
-    tud_init(BOARD_TUD_RHPORT);
+    const tusb_rhport_init_t rh_init = {.role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_FULL};
+    tusb_init(BOARD_TUD_RHPORT, &rh_init);
 
     lmx_init();
     // lmx_dump();
@@ -275,7 +265,7 @@ int main() {
 
     int cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
     unsigned store_timeout = 0;  // when to store settings to flash. 0 = nothing to do
-    bool is_cursor_on = DEBUG;
+    bool is_cursor_on = false;
     unsigned frame = 0;
     t_mode mode_select = M_ADJ_DIGITS;
 
@@ -366,7 +356,9 @@ int main() {
 
             // Reset all digits on the right of digit_select
             if (event_flags & (EV_ROCK_SW_L | EV_ENC_SW_L)) {
-                g_f_set -= g_f_set % (digit_multiplier);
+                // Division instead of % to save 1 kB of flash
+                if (g_f_set > 0)
+                    g_f_set = udiv64(g_f_set, digit_multiplier) * digit_multiplier;
                 f_set_changed = true;
             }
             if (event_flags & EV_ROCK_SW_S) {

@@ -13,7 +13,12 @@ extern const font_header_t f_profont;
 
 #define TITLE_STR ("clock_box " GIT_REV)
 
-#if (DEBUG)
+// Build with -D LOG_ENABLE=0 to remove debug log if flash gets tight.
+#ifndef LOG_ENABLE
+#define LOG_ENABLE 1
+#endif
+
+#if (LOG_ENABLE)
 #include <stdio.h>
 #define D(format, ...) printf(format, ##__VA_ARGS__)
 #else

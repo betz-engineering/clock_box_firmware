@@ -208,10 +208,9 @@ bool get_f_plan(uint64_t f_set, uint32_t sync_div, t_f_plan *plan) {
 }
 
 void print_f_plan(t_f_plan *plan) {
-    // horrible hack because the included printf doesn't support 64 bit int
-    D("  f_out: %u%04u Hz\n", (unsigned)(plan->f_out / 10000), (unsigned)(plan->f_out % 10000));
-    D("  f_vco: %u%04u Hz\n", (unsigned)(plan->f_vco / 10000), (unsigned)(plan->f_vco % 10000));
-    D("   f_pd: %u Hz\n", (unsigned)plan->f_pd);
+    D("  f_out: %llu Hz\n", plan->f_out);
+    D("  f_vco: %llu Hz\n", plan->f_vco);
+    D("   f_pd: %llu Hz\n", plan->f_pd);
     D(" ch_div: %ld\n", plan->ch_div);
     D("  pll_n: %ld\n", plan->pll_n);
     D("pll_num: %ld\n", plan->pll_num);
@@ -221,7 +220,7 @@ void print_f_plan(t_f_plan *plan) {
           plan->sync_div,
           plan->sysref_pre,
           plan->sysref_div);
-        D("    f_b: %u Hz\n", (unsigned)plan->f_b);
+        D("    f_b: %llu Hz\n", plan->f_b);
     }
     D("\n");
 }

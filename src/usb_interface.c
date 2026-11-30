@@ -1,6 +1,8 @@
+#include "usb_interface.h"
 #include "ch32v20x.h"
 #include "main.h"
 #include "tusb.h"
+#include "user_input.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +15,31 @@
 //--------------------------------------------------------------------+
 char line_buf[128] = {0};
 int line_buf_n = 0;
+
+// Copy the debug log (D() / printf()) to the CDC terminal. Toggled with the `d` command.
+static bool g_usb_log = false;
+
+// Max. time to wait for the host to take the log output [ms]
+#define LOG_TIMEOUT_MS 20
+
+void usb_log_write(const char *buf, int n) {
+    if (!g_usb_log || !tud_cdc_n_connected(0))
+        return;
+
+    // The TX FIFO is small. Flush and service USB until everything fits,
+    // but never block for long: drop the rest after LOG_TIMEOUT_MS.
+    unsigned t_end = millis() + LOG_TIMEOUT_MS;
+    while (n > 0) {
+        int w = tud_cdc_n_write(0, buf, n);
+        buf += w;
+        n -= w;
+        if (n == 0 || millis() > t_end)
+            break;
+        tud_cdc_n_write_flush(0);
+        tud_task();
+    }
+    tud_cdc_n_write_flush(0);
+}
 
 static void put_hex(uint32_t val, uint8_t digits, char *p) {
     const char lut[] = "0123456789ABCDEF";
@@ -43,7 +70,8 @@ static int ui_to_usb_get_serial(char *desc_str) {
 // Parse 125e6 into an integer, no floating point.
 // Returns false on a syntax error, overflow, or a non-integer result.
 static bool parse_int_exp(const char *s, int64_t *out) {
-    int64_t m = 0;
+    // We avoid signed 64 bit division to save about 1 kB of flash
+    uint64_t m = 0;
     int frac = 0, digits = 0, neg = 0;
     // Skip leading spaces
     while (*s == ' ')
@@ -81,16 +109,19 @@ static bool parse_int_exp(const char *s, int64_t *out) {
         m *= 10;
     }
     for (; x < 0; x++) {
-        if (m % 10)
+        uint64_t q = m / 10;
+        if (m != q * 10)
             return false;  // fraction left over: not a whole number of Hz
-        m /= 10;
+        m = q;
     }
     // Strip whitespace from the end
     while (*s == ' ' || *s == '\r' || *s == '\n')
         s++;
     if (*s)
         return false;  // trailing garbage
-    *out = neg ? -m : m;
+    if (m > INT64_MAX)
+        return false;  // does not fit the result
+    *out = neg ? -(int64_t)m : (int64_t)m;
     return true;
 }
 
@@ -120,6 +151,7 @@ static void process_command() {
         switch (line_buf[0]) {
         case '?':
             tud_cdc_n_write(0, "i = identify hardware & firmware\n", 33);
+            tud_cdc_n_write(0, "l = toggle debug log output\n", 28);
             tud_cdc_n_write(0, "f = set / get frequency [Hz]\n", 29);
             tud_cdc_n_write(0, "p = set / get power level [0 - 63]\n", 35);
 #if HAS_SYNC_OUT
@@ -131,7 +163,6 @@ static void process_command() {
             tud_cdc_n_write(0, "Betz Engineering,clock_box,", 27);
             int n = ui_to_usb_get_serial(line_buf);
             tud_cdc_n_write(0, line_buf, n);
-            tud_cdc_n_write_flush(0);
             tud_cdc_n_write(0, ",", 1);
             tud_cdc_n_write(0, GIT_REV, sizeof(GIT_REV) - 1);
 #if HAS_SYNC_OUT
@@ -149,6 +180,11 @@ static void process_command() {
             tud_cdc_n_write(0, " Hz\n", 4);
             return;
 
+        case 'l':
+            g_usb_log = !g_usb_log;
+            tud_cdc_n_write(0, g_usb_log ? "LOG ON\n" : "LOG OFF\n", g_usb_log ? 7 : 8);
+            return;
+
         case 'p':
             tud_cdc_n_write(0, "p = ", 4);
             itoa(get_p_set(), line_buf, 10);
@@ -156,14 +192,16 @@ static void process_command() {
             tud_cdc_n_write(0, "\n", 1);
             return;
 
+#if HAS_SYNC_OUT
         case 'r':
             tud_cdc_n_write(0, "r = ", 4);
             itoa(get_sync_div(), line_buf, 10);
             tud_cdc_n_write(0, line_buf, strlen(line_buf));
             tud_cdc_n_write(0, "\n", 1);
             return;
+#endif
         }
-    } else if (line_buf_n > 3 && line_buf[1] == ' ') {
+    } else if (line_buf_n >= 3 && line_buf[1] == ' ') {
         // We got a single letter _set_ command.
         switch (line_buf[0]) {
         case 'f':
