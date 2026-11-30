@@ -41,58 +41,109 @@ static int ui_to_usb_get_serial(char *desc_str) {
 }
 
 static void process_command() {
-    if (memcmp(line_buf, "*IDN?", 5) == 0) {
-        tud_cdc_n_write(0, "Betz Engineering,clock_box,", 27);
-        int n = ui_to_usb_get_serial(line_buf);
-        tud_cdc_n_write(0, line_buf, n);
-        tud_cdc_n_write_flush(0);
-        tud_cdc_n_write(0, ",", 1);
-        tud_cdc_n_write(0, GIT_REV, sizeof(GIT_REV) - 1);
-        tud_cdc_n_write(0, "\n", 1);
-    } else if (memcmp(line_buf, "f?", 2) == 0) {
-        f_set_to_buf(line_buf);
-        tud_cdc_n_write(0, line_buf, strlen(line_buf));
-        tud_cdc_n_write(0, " Hz\n", 4);
-    } else if (memcmp(line_buf, "f ", 2) == 0) {
-        int64_t tmp = strtoll(&line_buf[1], NULL, 0);
-        if (set_f_set(tmp))
-            tud_cdc_n_write(0, "OK\n", 3);
-        else
-            tud_cdc_n_write(0, "ERROR\n", 6);
-    } else if (memcmp(line_buf, "p?", 2) == 0) {
-        itoa(get_p_set(), line_buf, 10);
-        tud_cdc_n_write(0, line_buf, strlen(line_buf));
-        tud_cdc_n_write(0, "\n", 1);
-    } else if (memcmp(line_buf, "p ", 2) == 0) {
-        int tmp = strtol(&line_buf[1], NULL, 0);
-        if (set_p_set(tmp))
-            tud_cdc_n_write(0, "OK\n", 3);
-        else
-            tud_cdc_n_write(0, "ERROR\n", 6);
-#if HAS_SYNC_OUT
-    } else if (memcmp(line_buf, "r?", 2) == 0) {
-        itoa(get_sync_div(), line_buf, 10);
-        tud_cdc_n_write(0, line_buf, strlen(line_buf));
-        tud_cdc_n_write(0, "\n", 1);
-    } else if (memcmp(line_buf, "r ", 2) == 0) {
-        int tmp = strtol(&line_buf[1], NULL, 0);
-        if (set_sync_div(tmp))
-            tud_cdc_n_write(0, "OK\n", 3);
-        else
-            tud_cdc_n_write(0, "ERROR\n", 6);
-#endif
-    } else if (line_buf[0] == '?') {
-        tud_cdc_n_write(0, "*IDN? = identify\n", 17);
-        tud_cdc_n_write(0, "f / f? = set / get frequency [Hz]\n", 34);
-        tud_cdc_n_write_flush(0);
-        tud_cdc_n_write(0, "p / p? = set / get power [0 - 63]\n", 34);
-#if HAS_SYNC_OUT
-        tud_cdc_n_write_flush(0);
-        tud_cdc_n_write(0, "r / r? = set / get sync divider, 1 = off\n", 41);
-#endif
-    } else {
-        tud_cdc_n_write(0, "Unknown command. ? for help\n", 28);
+    long long tmpll = 0;
+    long tmpl = 0;
+    // double tmpd = 0.0;
+
+    // strip \n and \r form the end of the string
+    for (int i = 0; i < line_buf_n; i++) {
+        if (line_buf[i] == '\n' || line_buf[i] == '\r') {
+            line_buf[i] = '\0';
+            line_buf_n = i;
+            break;
+        }
     }
+
+    // for (int i = 0; i < line_buf_n; i++)
+    //     D("%02x ", line_buf[i]);
+    // D("\n");
+
+    if (line_buf_n < 1) {
+        // We got a nothing-burger
+        return;
+    } else if (line_buf_n == 1 || (line_buf_n == 2 && line_buf[1] == '?')) {
+        // We got a single letter _query_ command.
+        switch (line_buf[0]) {
+        case '?':
+            tud_cdc_n_write(0, "i = identify hardware & firmware\n", 33);
+            tud_cdc_n_write(0, "f = set / get frequency [Hz]\n", 29);
+            tud_cdc_n_write(0, "p = set / get power level [0 - 63]\n", 35);
+#if HAS_SYNC_OUT
+            tud_cdc_n_write(0, "r = set / get sync divider, 0 = off, 1 = copy\n", 46);
+#endif
+            return;
+
+        case 'i':
+            tud_cdc_n_write(0, "Betz Engineering,clock_box,", 27);
+            int n = ui_to_usb_get_serial(line_buf);
+            tud_cdc_n_write(0, line_buf, n);
+            tud_cdc_n_write_flush(0);
+            tud_cdc_n_write(0, ",", 1);
+            tud_cdc_n_write(0, GIT_REV, sizeof(GIT_REV) - 1);
+#if HAS_SYNC_OUT
+            tud_cdc_n_write(0, ",SYNC_OUT", 9);
+#else
+            tud_cdc_n_write(0, ",DIFF_OUT", 9);
+#endif
+            tud_cdc_n_write(0, "\n", 1);
+            return;
+
+        case 'f':
+            tud_cdc_n_write(0, "f = ", 4);
+            f_set_to_buf(line_buf);
+            tud_cdc_n_write(0, line_buf, strlen(line_buf));
+            tud_cdc_n_write(0, " Hz\n", 4);
+            return;
+
+        case 'p':
+            tud_cdc_n_write(0, "p = ", 4);
+            itoa(get_p_set(), line_buf, 10);
+            tud_cdc_n_write(0, line_buf, strlen(line_buf));
+            tud_cdc_n_write(0, "\n", 1);
+            return;
+
+        case 'r':
+            tud_cdc_n_write(0, "r = ", 4);
+            itoa(get_sync_div(), line_buf, 10);
+            tud_cdc_n_write(0, line_buf, strlen(line_buf));
+            tud_cdc_n_write(0, "\n", 1);
+            return;
+        }
+    } else if (line_buf_n > 3 && line_buf[1] == ' ') {
+        // We got a single letter _set_ command.
+        switch (line_buf[0]) {
+        case 'f':
+            // It's nice to support floats here to do `f 1e6\n`
+            // Need to figure out how to use un-cached flash before we can use floats
+            // tmpd = strtod(&line_buf[2], NULL);
+            // tmpll = tmpd;
+            tmpll = strtoll(&line_buf[2], NULL, 0);
+            if (set_f_set(tmpll))
+                tud_cdc_n_write(0, "OK\n", 3);
+            else
+                tud_cdc_n_write(0, "ERROR\n", 6);
+            return;
+
+        case 'p':
+            tmpl = strtol(&line_buf[2], NULL, 0);
+            if (set_p_set(tmpl))
+                tud_cdc_n_write(0, "OK\n", 3);
+            else
+                tud_cdc_n_write(0, "ERROR\n", 6);
+            return;
+
+#if HAS_SYNC_OUT
+        case 'r':
+            tmpl = strtol(&line_buf[1], NULL, 0);
+            if (set_sync_div(tmpl))
+                tud_cdc_n_write(0, "OK\n", 3);
+            else
+                tud_cdc_n_write(0, "ERROR\n", 6);
+            return;
+#endif
+        }
+    }
+    tud_cdc_n_write(0, "Unknown command. ? for help\n", 28);
 }
 
 void cdc_task(void) {
