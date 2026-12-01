@@ -98,6 +98,9 @@ void lmx_init() {
         }
         lmx_write_reg(adr, val);
     }
+
+    // SYSREF_REQ pin needs to be always high
+    GPIO_WriteBit(GPIOA, PINA_LMX_SREF, 1);
 }
 
 void lmx_dump() {
@@ -317,13 +320,11 @@ static void lmx_set_sync_mode(t_f_plan *plan) {
     }
 }
 
-// Pulse the SYNC and SYSREF pin
+// Pulse the SYNC pin
 static void lmx_sync_pulse(void) {
-    GPIO_WriteBit(GPIOA, PINA_LMX_SREF, 0);
     GPIO_WriteBit(GPIOA, PINA_LMX_SYNC, 1);
     for (volatile int i = 0; i < 100; i++)
         ;
-    GPIO_WriteBit(GPIOA, PINA_LMX_SREF, 1);
     GPIO_WriteBit(GPIOA, PINA_LMX_SYNC, 0);
 }
 

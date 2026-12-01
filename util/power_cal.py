@@ -84,10 +84,10 @@ class ClockBox:
             raise RuntimeError(f"clock_box rejected p {code}")
 
     def get_freq(self):
-        return int(self.cmd("f?").split()[0])
+        return int(self.cmd("f?").split()[2])
 
     def get_pwr(self):
-        return int(self.cmd("p?"))
+        return int(self.cmd("p?").split()[2])
 
 
 class MDO4000:
@@ -123,7 +123,7 @@ class MDO4000:
         # Reference marker on the highest peak
         self.write("MARKER:PEAK:STATE ON")
         self.write("MARKER:PEAK:MAXimum 1")
-        self.write("MARKER:PEAK:THReshold -90")
+        self.write("MARKER:PEAK:THReshold -60")
         self.query("*OPC?")
 
     def set_center(self, f_hz):
@@ -134,8 +134,9 @@ class MDO4000:
         """Take a single acquisition, return (amplitude [dBm], frequency [Hz]) of the peak"""
         self.write("ACQuire:STATE ON")
         self.query("*OPC?")  # returns once the single acquisition has finished
-        amp = float(self.query("MARKER:REFERence:AMPlitude?"))
-        freq = float(self.query("MARKER:REFERence:FREQuency?"))
+        time.sleep(0.3)
+        amp = float(self.query("MARKER:REFERence:AMPlitude?").split()[-1])
+        freq = float(self.query("MARKER:REFERence:FREQuency?").split()[-1])
         return amp, freq
 
 
