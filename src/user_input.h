@@ -35,7 +35,6 @@
 #define CS_N(val) GPIO_WriteBit(GPIOA, PINA_LMX_CSB, val)
 
 void peripherals_init(void);
-void encoder_init(void);
 void poll_inputs(void);
 
 // if reset is true, returns number of encoder ticks (and direction) since last call

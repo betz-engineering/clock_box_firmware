@@ -39,9 +39,12 @@ __attribute__((interrupt)) __attribute__((used)) void USBWakeUp_IRQHandler(void)
 // -----------------------------
 static volatile uint32_t system_ticks = 0;
 
+static void encoder_poll(void);
+
 __attribute__((interrupt)) void SysTick_Handler(void) {
     SysTick->SR = 0;
     system_ticks++;
+    encoder_poll();
 }
 
 void sys_tick_config(uint32_t ticks) {
@@ -96,40 +99,50 @@ unsigned get_event_flags(void) {
     return ret;
 }
 
-void encoder_init(void) {
-    EXTI_InitTypeDef EXTI_InitStructure = {0};
-    NVIC_InitTypeDef NVIC_InitStructure = {0};
+// -----------------------------
+//  Rotary encoder
+// -----------------------------
+// Quadrature decoder state-machine after
+// http://www.buxtronix.net/2011/10/rotary-encoders-done-properly.html
+enum {
+    R_START,
+    R_CW_FINAL,
+    R_CW_BEGIN,
+    R_CW_NEXT,
+    R_CCW_BEGIN,
+    R_CCW_FINAL,
+    R_CCW_NEXT,
+};
+#define DIR_CW 0x10   // emit a +1 step
+#define DIR_CCW 0x20  // emit a -1 step
 
-    // Route EXTI lines to PB0 and PB1 using AFIO
-    GPIO_EXTILineConfig(GPIO_PortSourceGPIOB, GPIO_PinSource0);
+static const uint8_t enc_table[7][4] = {
+    // Next state is determined from the current pin levels p = (B << 1) | A
+    // resting state is p = 3 (both pins high)
+    // p = 0         p = 1        p = 2         p = 3
+    {R_START, R_CW_BEGIN, R_CCW_BEGIN, R_START},            // R_START
+    {R_CW_NEXT, R_START, R_CW_FINAL, R_START | DIR_CW},     // R_CW_FINAL
+    {R_CW_NEXT, R_CW_BEGIN, R_START, R_START},              // R_CW_BEGIN
+    {R_CW_NEXT, R_CW_BEGIN, R_CW_FINAL, R_START},           // R_CW_NEXT
+    {R_CCW_NEXT, R_START, R_CCW_BEGIN, R_START},            // R_CCW_BEGIN
+    {R_CCW_NEXT, R_CCW_FINAL, R_START, R_START | DIR_CCW},  // R_CCW_FINAL
+    {R_CCW_NEXT, R_CCW_FINAL, R_CCW_BEGIN, R_START},        // R_CCW_NEXT
+};
 
-    // Configure EXTI lines for rising edge only
-    EXTI_InitStructure.EXTI_Line = EXTI_Line0;
-    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
-    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
-    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
-    EXTI_Init(&EXTI_InitStructure);
+static unsigned enc_state = R_START;
 
-    // Configure the NVIC for EXTI0 (PB0)
-    NVIC_InitStructure.NVIC_IRQChannel = EXTI0_IRQn;
-    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 1;
-    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 3;  // lowest
-    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
-    NVIC_Init(&NVIC_InitStructure);
-}
-
-// CH32V specific attribute for fast hardware context saving
-void __attribute__((interrupt("WCH-Interrupt-fast"))) EXTI0_IRQHandler(void) {
-    if (EXTI_GetITStatus(EXTI_Line0) != RESET) {
-        // ENC_A just had a rising edge, so ENC_B must be stable now
-        // We assume excellent analog debouncing here. Otherwise we would need to
-        // introduce some dead-time here.
-        enc_sum += GPIO_ReadInputDataBit(GPIOB, PINB_ENC_B) ? 1 : -1;
-        EXTI_ClearITPendingBit(EXTI_Line0);
-    }
+static void encoder_poll(void) {
+    // encoder is on bit 0 and 1 of PORTB
+    enc_state = enc_table[enc_state & 0x0F][GPIOB->INDR & 3];
+    if (enc_state & DIR_CW)
+        enc_sum++;
+    else if (enc_state & DIR_CCW)
+        enc_sum--;
 }
 
 void peripherals_init() {
+    enc_state = R_START;
+
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_GPIOD |
                                RCC_APB2Periph_AFIO | RCC_APB2Periph_SPI1,
                            ENABLE);
@@ -207,13 +220,18 @@ void poll_inputs() {
     uint16_t pb_val = GPIO_ReadInputData(GPIOB);
     uint16_t pd_val = GPIO_ReadInputData(GPIOD);
 
-    // D("ENC: %d %d %d   SW: %d %d %d\n",
-    //        (pb_val & PINB_ENC_B) > 0,
-    //        (pb_val & PINB_ENC_A) > 0,
-    //        (pb_val & PINB_ENC_SW) > 0,
-    //        (pb_val & PINB_ROCK_A) > 0,
-    //        (pb_val & PINB_ROCK_B) > 0,
-    //        (pd_val & PIND_ROCK_SW) > 0);
+    // Output raw button state
+    // static unsigned bla = 0;
+    // if (bla++ > 10000) {
+    //     D("ENC: %d %d %d   SW: %d %d %d\n",
+    //       (pb_val & PINB_ENC_B) > 0,
+    //       (pb_val & PINB_ENC_A) > 0,
+    //       (pb_val & PINB_ENC_SW) > 0,
+    //       (pb_val & PINB_ROCK_A) > 0,
+    //       (pb_val & PINB_ROCK_B) > 0,
+    //       (pd_val & PIND_ROCK_SW) > 0);
+    //     bla = 0;
+    // }
 
     unsigned buttons = 0;
     if ((pb_val & PINB_ROCK_A) == 0)

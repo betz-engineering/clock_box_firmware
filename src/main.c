@@ -222,7 +222,6 @@ static void draw_status_line(bool is_cursor, t_mode mode) {
 int main() {
     SystemInit();
     peripherals_init();
-    encoder_init();
     sys_tick_config(SystemCoreClock / 1000);  // sys tick every 1 ms
 
 #if (LOG_ENABLE)
