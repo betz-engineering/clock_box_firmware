@@ -178,15 +178,15 @@ static void draw_status_line(bool is_cursor, t_mode mode) {
 
     // Output power: -10dBm or Off. Without calibration: PWR 40 or PWR Off
     int x = 0;
-    if (!power_cal_valid()) {
+    if (!power_cal_valid(g_f_set)) {
         fnt_draw_text(x, Y_STATUS, "PWR", 3, H_LEFT);
         x += text_adv("PWR ", 4);
     }
     if (!g_pwr_a_on) {
         strcpy(buf, "Off");
-    } else if (power_cal_valid()) {
+    } else if (power_cal_valid(g_f_set)) {
         itoa(power_cal_dbm(g_f_set, g_pwr_a_set), buf, 10);
-        strcat(buf, "dBm");
+        strcat(buf, " dBm");
     } else {
         itoa(g_pwr_a_set, buf, 10);
     }
@@ -381,7 +381,7 @@ int main() {
             }
             int enc = get_encoder_ticks(true);
             if (enc != 0) {
-                if (power_cal_valid()) {
+                if (power_cal_valid(g_f_set)) {
                     // Each tick steps to the next code which changes the displayed dBm
                     while (enc != 0) {
                         int dir = (enc > 0) ? 1 : -1;

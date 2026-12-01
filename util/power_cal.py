@@ -12,7 +12,7 @@ Step 1, measure (needs the clock_box on USB and a Tektronix MDO4000 on the netwo
 
 Step 2, fit (no hardware needed):
 
-    ./power_cal.py fit --cable-loss 1000:0.8,6000:2.1  # MHz:dB, e.g. from a network analyzer
+    ./power_cal.py fit --cable-loss 10:0.05,802:0.25,2760:0.5  # MHz:dB, e.g. from a network analyzer
     ./power_cal.py fit --cable-loss 1.5                # constant loss
 
     Picks the PWR codes the firmware needs, checks the interpolation error
@@ -256,9 +256,11 @@ def load_cable_loss(arg):
     Returns a function f_hz -> cable loss [dB]
 
     arg is either a single number (constant loss in dB) or comma separated
-    MHz:dB points, e.g. "1000:0.8,6000:2.1" as measured with a network analyzer.
-    The loss is modeled as a straight line in f through the points (least squares
-    for more than 2), extrapolated over the full range and never below 0 dB.
+    MHz:dB points, e.g. "10:0.05,802:0.25,2760:0.5" as measured with a network analyzer.
+
+    Coax loss in dB is modeled as a * sqrt(f) + b * f with a, b >= 0:
+    the conductor (skin effect) loss grows with sqrt(f), the dielectric loss with f.
+    Below a few GHz the sqrt(f) term dominates. A single point is enough to fit a.
     """
     if arg is None:
         return lambda f: 0.0
@@ -269,18 +271,31 @@ def load_cable_loss(arg):
     pts = []
     for p in arg.split(","):
         f_mhz, loss = p.split(":")
-        pts.append((float(f_mhz) * MHZ, float(loss)))
-    if len(pts) < 2 or len({f for f, _ in pts}) < 2:
-        sys.exit("--cable-loss: need at least 2 different frequencies, e.g. 1000:0.8,6000:2.1")
+        pts.append((float(f_mhz) * MHZ / 1e9, float(loss)))  # f in GHz
 
-    n = len(pts)
-    f_mean = sum(f for f, _ in pts) / n
-    l_mean = sum(l for _, l in pts) / n
-    slope = sum((f - f_mean) * (l - l_mean) for f, l in pts) / sum((f - f_mean) ** 2 for f, _ in pts)
-    offset = l_mean - slope * f_mean
-    print(f"cable loss: {offset:.2f} dB + {slope * 1e9:.3f} dB/GHz "
-          f"({offset + slope * 12.5 * MHZ:.2f} dB @ 12.5 MHz, {offset + slope * 6000 * MHZ:.2f} dB @ 6 GHz)")
-    return lambda f: max(0.0, offset + slope * f)
+    # Least squares fit of loss = a * sqrt(f) + b * f (normal equations)
+    s11 = sum(f for f, _ in pts)  # sum sqrt(f)^2
+    s12 = sum(f ** 1.5 for f, _ in pts)  # sum sqrt(f) * f
+    s22 = sum(f * f for f, _ in pts)
+    y1 = sum(math.sqrt(f) * l for f, l in pts)
+    y2 = sum(f * l for f, l in pts)
+    det = s11 * s22 - s12 * s12
+    a = b = -1
+    if len({f for f, _ in pts}) >= 2 and det > 0:
+        a = (y1 * s22 - y2 * s12) / det
+        b = (s11 * y2 - s12 * y1) / det
+    if a < 0 or b < 0:
+        # Not physical (or only 1 point): fit the sqrt(f) term alone
+        a, b = y1 / s11, 0.0
+
+    def loss_at(f_hz):
+        f = f_hz / 1e9
+        return a * math.sqrt(f) + b * f
+
+    print(f"cable loss: {a:.3f} dB * sqrt(f / GHz) + {b:.3f} dB * f / GHz, residuals: "
+          + ", ".join(f"{l - loss_at(f * 1e9):+.2f} dB @ {f * 1e3:g} MHz" for f, l in pts))
+    print("  " + ", ".join(f"{loss_at(f * MHZ):.2f} dB @ {f:g} MHz" for f in (12.5, 100, 1000, 3000, 6400)))
+    return loss_at
 
 
 def build_table(data, freqs, codes):
@@ -321,25 +336,28 @@ def cmd_fit(args):
     data = {(r["f_hz"], r["code"]): r["dbm_raw"] + loss(r["f_hz"]) for r in rows}
     is_val = {r["f_hz"]: r["validation"] for r in rows}
 
-    # Use the grid frequencies where all codes have been measured
+    # Use the codes which have been measured at every grid frequency.
+    # Very low levels (e.g. code 0) can be missing when they are below the marker threshold.
     all_f = sorted(is_val)
-    freqs = [f for f in all_f if not is_val[f] and all((f, c) in data for c in CODES)]
+    grid_f = [f for f in all_f if not is_val[f]]
     val_freqs = [f for f in all_f if is_val[f]]
-    if len(freqs) < 2:
-        sys.exit("need at least 2 completely measured grid frequencies")
-    missing = [f for f in all_f if not is_val[f] and f not in freqs]
-    if missing:
-        print("incomplete grid frequencies, ignored:", [f / MHZ for f in missing])
+    fit_codes = [c for c in CODES if all((f, c) in data for f in grid_f)]
+    skipped = [c for c in CODES if c not in fit_codes]
+    if skipped:
+        print("codes not measured at every frequency, ignored:", skipped)
+    freqs = grid_f
+    if len(freqs) < 2 or len(fit_codes) < 2:
+        sys.exit("need at least 2 grid frequencies and 2 codes measured at all of them")
 
     # Greedy code selection: add the code with the worst interpolation error
     # until the error on the grid is below the target.
-    grid_pts = [(f, c) for f in freqs for c in CODES]
-    codes = [0, 63]
+    grid_pts = [(f, c) for f in freqs for c in fit_codes]
+    codes = [fit_codes[0], fit_codes[-1]]
     while True:
         tab = build_table(data, freqs, codes)
         e_int, _ = errors(data, freqs, codes, tab, grid_pts)
         worst = max(range(len(grid_pts)), key=lambda k: abs(e_int[k]))
-        if abs(e_int[worst]) <= args.max_err or len(codes) == len(CODES):
+        if abs(e_int[worst]) <= args.max_err or len(codes) == len(fit_codes):
             break
         # add the code of the worst point
         if grid_pts[worst][1] in codes:
@@ -349,7 +367,7 @@ def cmd_fit(args):
     tab = build_table(data, freqs, codes)
     print(f"{len(freqs)} frequencies x {len(codes)} codes: {codes}")
     report("grid", data, freqs, codes, tab, grid_pts, args.min_dbm)
-    val_pts = [(f, c) for f in val_freqs for c in CODES if (f, c) in data]
+    val_pts = [(f, c) for f in val_freqs for c in fit_codes if (f, c) in data]
     if val_pts:
         report("validation", data, freqs, codes, tab, val_pts, args.min_dbm)
     else:
@@ -406,8 +424,8 @@ def main():
 
     f = sub.add_parser("fit", help="generate the firmware calibration table")
     f.add_argument("--csv", default=DEFAULT_CSV, help="measured data (default: %(default)s)")
-    f.add_argument("--cable-loss", help="cable loss to add: constant [dB] or MHz:dB points, e.g. 1000:0.8,6000:2.1 "
-                   "(straight line in f through the points)")
+    f.add_argument("--cable-loss", help="cable loss to add: constant [dB] or MHz:dB points, e.g. 10:0.05,802:0.25,2760:0.5 "
+                   "(fit of a * sqrt(f) + b * f through the points)")
     f.add_argument("--max-err", type=float, default=0.5, help="target interpolation error on the grid [dB]")
     f.add_argument("--min-dbm", type=float, default=-40, help="ignore levels below this in the error report")
     f.add_argument("--out", default=DEFAULT_HEADER, help="generated header (default: %(default)s)")

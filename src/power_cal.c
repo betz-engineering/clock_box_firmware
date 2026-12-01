@@ -3,7 +3,7 @@
 
 #if POWER_CAL_VALID
 
-bool power_cal_valid(void) { return true; }
+bool power_cal_valid(uint64_t f_hz) { return f_hz <= POWER_CAL_F_MAX; }
 
 // Find the index i with axis[i] <= x < axis[i + 1] and the 8 bit fraction t (0 .. 256)
 // of x in between. Clamps to the ends of the axis.
@@ -42,7 +42,7 @@ int power_cal_dbm(uint64_t f_hz, int code) {
 
 #else
 
-bool power_cal_valid(void) { return false; }
+bool power_cal_valid(uint64_t f_hz) { return false; }
 
 int power_cal_dbm(uint64_t f_hz, int code) { return 0; }
 
