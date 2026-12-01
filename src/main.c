@@ -337,7 +337,12 @@ int main() {
             } else if (pos == N_DIGITS) {
                 mode_select = M_ADJ_POWER;
             } else if (pos == N_DIGITS + 1) {
-                mode_select = M_ADJ_SYNC_100;
+                // Entering the R widget from outside with R = Off or < 2 digits:
+                // start in x1 mode, the x100 field is empty anyway
+                if (mode_select != M_ADJ_SYNC_1 && g_sync_div < 100)
+                    mode_select = M_ADJ_SYNC_1;
+                else
+                    mode_select = M_ADJ_SYNC_100;
             } else {
                 mode_select = M_ADJ_SYNC_1;
             }
@@ -374,7 +379,11 @@ int main() {
 
         } else if (mode_select == M_ADJ_POWER) {
             if (event_flags & EV_ROCK_SW_S) {
-                mode_select = HAS_SYNC_OUT ? M_ADJ_SYNC_100 : M_ADJ_DIGITS;
+                // Into the R widget, in x1 mode if R = Off or a single digit
+                if (!HAS_SYNC_OUT)
+                    mode_select = M_ADJ_DIGITS;
+                else
+                    mode_select = (g_sync_div < 100) ? M_ADJ_SYNC_1 : M_ADJ_SYNC_100;
                 update_screen = true;
                 cursor_timeout = millis() + CURSOR_TIMEOUT_VAL;
             }
