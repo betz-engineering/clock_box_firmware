@@ -109,28 +109,32 @@ static void store_flash() {
     }
 }
 
+// Frequency line: x position of digit i (0 = leftmost, the GHz digit).
+// ProFont is monospaced, so the digits sit on a fixed grid. The digits are grouped
+// as 1 | 3 | 3 | 3 with an extra gap between the groups. Positions don't depend on
+// the drawn text, so the cursor always lines up with the digits.
+#define F_GROUP_GAP 3  // extra space between digit groups [pixels]
+static int f_digit_x(int i) {
+    int adv = f_profont.glyph_description_table[0].advance;
+    int group = (i + 2) / 3;  // 0: digit 0, 1: digits 1-3, 2: digits 4-6, 3: digits 7-9
+    return i * adv + group * F_GROUP_GAP;
+}
+
 static void display_f_set(bool is_cursor) {
     char char_buf[N_DIGITS + 1];
     f_set_to_buf(char_buf);
 
-    // Micro-manage the gaps between number-groups
-    const int gap = 3;
     fnt_init_from_header(&f_profont);
-    fnt_bbox_t bb = fnt_draw_text(0, FB_HEIGHT / 2, char_buf, 1, H_LEFT);
-    bb = fnt_draw_text(bb.right + 2 + gap, FB_HEIGHT / 2, &char_buf[1], 3, H_LEFT);
-    bb = fnt_draw_text(bb.right + 2 + gap, FB_HEIGHT / 2, &char_buf[4], 3, H_LEFT);
-    bb = fnt_draw_text(bb.right + 2 + gap, FB_HEIGHT / 2, &char_buf[7], 3, H_LEFT);
+    static const int groups[][2] = {{0, 1}, {1, 3}, {4, 3}, {7, 3}};  // first digit, length
+    for (int g = 0; g < 4; g++) {
+        int i = groups[g][0];
+        fnt_draw_text(f_digit_x(i), FB_HEIGHT / 2, &char_buf[i], groups[g][1], H_LEFT);
+    }
 
     // Draw a line above and below the selected digit
     if (is_cursor) {
-        int x_start = (N_DIGITS - g_digit_select - 1) * 12;
-        if (g_digit_select < 3)
-            x_start += 3 * gap;
-        else if (g_digit_select < 6)
-            x_start += 2 * gap;
-        else if (g_digit_select < 9)
-            x_start += gap;
-        int x_end = x_start + 9;
+        int x_start = f_digit_x(N_DIGITS - 1 - g_digit_select);
+        int x_end = x_start + f_profont.glyph_description_table[0].width - 1;
         draw_line(x_start, 0, x_end, 0);
         draw_line(x_start, 17, x_end, 17);
     }

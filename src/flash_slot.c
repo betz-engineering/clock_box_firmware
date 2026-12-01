@@ -58,7 +58,7 @@ void save_slot(uint8_t *buf) {
         }
     }
 
-    D("save_slot() target: %d\n", target_slot);
+    D("save_slot(%d)\n", target_slot);
 
     __disable_irq();
     FLASH_Unlock();
