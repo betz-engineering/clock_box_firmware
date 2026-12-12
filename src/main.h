@@ -25,13 +25,6 @@ extern const font_header_t f_profont;
 #define D(X...)
 #endif
 
-// Assembly variant of the PCB (selected by populating resistors)
-// 0: the 2 SMAs output RFoutA_P and RFoutA_N
-// 1: the 2 SMAs output RFoutA_P and RFoutB_P. RFoutB can be used as sync output.
-#ifndef HAS_SYNC_OUT
-#define HAS_SYNC_OUT 0
-#endif
-
 #define F_MIN 12500000
 #define F_MAX 6400000000
 
