@@ -21,6 +21,7 @@ Feature complete!
   - [x] Use measured dBm power calibration table
 
 # Building it
+## Preparations
 Install [platform.io](https://docs.platformio.org/en/latest/core/installation/methods/installer-script.html#installation-installer-script) as described.
 
 Then inspect your clock_box to determine the hardware variant and PCB revision:
@@ -36,18 +37,21 @@ In linux you can get the USB serial easily:
 lsusb -d 16c0:05e1 -v | grep iSerial
   iSerial                 3 R1_CDABA71A7ABEEE8439E339E3
 
-# In this example, the PCB_REV = 1 (prefix to the serial)
+# In this example, the PCB_REV is 1 (prefix to the serial)
 ```
 
-Edit platform.ini and modify the `HAS_SYNC_OUT` and `PCB_REV` build_flags to match your findings.
+Edit platform.ini and modify the `HAS_SYNC_OUT` and `PCB_REV` build_flags to match your hardware.
 
-Then compile the firmware with
+## Compiling and loading
+Compile the firmware with
 
 ```bash
 pio run
 ```
 
-To put the clock_box in bootloader mode, keep the `BOOT0` button pushed while plugging in the USB cable. The power LED should turn on, the OLED should stay black and it should be possible to load the firmware with
+To put the clock_box in bootloader mode, keep the `BOOT0` button pushed while plugging in the USB cable.
+The button is located in a small recess on the top-right-side of the clock_box. You will need a paper-clip, pen or small screw-driver to keep it pushed.
+The power LED should turn on, the OLED should stay black and it should be possible to load the firmware with
 
 ```bash
 pio run -t upload
