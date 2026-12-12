@@ -96,10 +96,10 @@ static void put_hex(uint32_t val, uint8_t digits, uint16_t *p) {
 }
 
 // Will write R-_<unique_id in hex> (27 characters) to desc_str
-static int ui_to_usb_get_serial(uint16_t *desc_str) {
+static int ui_to_usb_get_serial16(uint16_t *desc_str) {
     uint16_t *p = desc_str;
-    *p++ = 'R';
-    *p++ = PCB_REV;
+    *p++ = PCB_REV[0];
+    *p++ = PCB_REV[1];
     *p++ = '_';
     // Append 12 byte unique ID
     volatile uint32_t *ch32_uuid = ((volatile uint32_t *)0x1FFFF7E8UL);
@@ -126,7 +126,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
         break;
 
     case STRID_SERIAL:
-        chr_count = ui_to_usb_get_serial(_desc_str + 1);
+        chr_count = ui_to_usb_get_serial16(_desc_str + 1);
         break;
 
     default:

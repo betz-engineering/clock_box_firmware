@@ -11,7 +11,7 @@ extern const font_header_t f_profont;
 #define GIT_REV "?"
 #endif
 
-#define TITLE_STR ("clock_box " GIT_REV)
+#define TITLE_STR ("clock_box " PCB_REV " " GIT_REV)
 
 // Build with -D LOG_ENABLE=0 to remove debug log if flash gets tight.
 #ifndef LOG_ENABLE

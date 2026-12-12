@@ -64,7 +64,8 @@ pio run -e debug -t upload -t monitor
 It is now also possible to enable logging in the normal USB serial terminal (works with debug and release builds):
 
 ```
-pyserial-miniterm /dev/ttyACM0
+pyserial-miniterm -e /dev/ttyACM0
+  ?
   i = identify hardware & firmware
   l = toggle debug log output
   f = set / get frequency [Hz]

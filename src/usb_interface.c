@@ -50,11 +50,12 @@ static void put_hex(uint32_t val, uint8_t digits, char *p) {
     }
 }
 
-// Will write R-_<unique_id in hex> (27 characters) to desc_str
-static int ui_to_usb_get_serial(char *desc_str) {
+// Will write R1_<unique_id in hex> (27 characters) to desc_str
+static int ui_to_usb_get_serial8(char *desc_str) {
+    const char *pcb_ref = PCB_REV;
     char *p = desc_str;
-    *p++ = 'R';
-    *p++ = PCB_REV;
+    *p++ = pcb_ref[0];
+    *p++ = pcb_ref[1];
     *p++ = '_';
     // Append 12 byte unique ID
     volatile uint32_t *ch32_uuid = ((volatile uint32_t *)0x1FFFF7E8UL);
@@ -161,7 +162,7 @@ static void process_command() {
 
         case 'i':
             tud_cdc_n_write(0, "Betz Engineering,clock_box,", 27);
-            int n = ui_to_usb_get_serial(line_buf);
+            int n = ui_to_usb_get_serial8(line_buf);
             tud_cdc_n_write(0, line_buf, n);
             tud_cdc_n_write(0, ",", 1);
             tud_cdc_n_write(0, GIT_REV, sizeof(GIT_REV) - 1);
