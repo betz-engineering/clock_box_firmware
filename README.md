@@ -28,7 +28,7 @@ Then inspect your clock_box to determine the hardware variant and PCB revision:
 
 | **build_flag** | **Description**                                                                                                | **Where to find**                                     |
 |----------------|----------------------------------------------------------------------------------------------------------------|-------------------------------------------------------|
-| `PCB_REV`      | PCB revision (-, 1, 2, ...)                                                                                    | Startup message in UI, USB serial, Printed on PCB |
+| `PCB_REV`      | PCB revision (R-, R1, R2, ...)                                                                                    | Startup message in UI, USB serial, Printed on PCB |
 | `HAS_SYNC_OUT` | PCB assembly variant:<br>0: A and B are Differential outputs<br>1: B is a divided version of A (SYSREF output) | Sticker on the back, /N visible in UI                 |
 
 In linux you can get the USB serial easily:
@@ -37,7 +37,7 @@ In linux you can get the USB serial easily:
 lsusb -d 16c0:05e1 -v | grep iSerial
   iSerial                 3 R1_CDABA71A7ABEEE8439E339E3
 
-# In this example, the PCB_REV is 1 (prefix to the serial)
+# In this example, the PCB_REV is R1 (prefix to the serial)
 ```
 
 Edit platform.ini and modify the `HAS_SYNC_OUT` and `PCB_REV` build_flags to match your hardware.
